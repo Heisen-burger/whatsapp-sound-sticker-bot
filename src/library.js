@@ -19,6 +19,7 @@ const { UserError } = require('./errors');
 const { extractVideos, isZipName } = require('./zip');
 const { sendStickerPack, cleanPackName } = require('./pack');
 const { sendText } = require('./whatsapp/send');
+const { cacheFor } = require('./conversion-cache');
 
 /** Words that ask for the list of packs instead of a pack. */
 const LIST_WORDS = Object.freeze(['list', 'lista']);
@@ -105,7 +106,7 @@ async function handleLibraryCommand({ connection, config, signal }, message, req
     const notes = [];
     if (extracted.truncated) notes.push(`A pack holds at most ${config.maxPackStickers} videos; ${extracted.truncated} more were left out.`);
     await sendStickerPack({ connection, config, signal }, chat, extracted.videos.map((video) => ({ name: video.name, data: video.data })),
-        { name: cleanPackName(pack.name, 'Sticker pack'), notes });
+        { name: cleanPackName(pack.name, 'Sticker pack'), notes, cache: cacheFor(config) });
 }
 
 module.exports = { listPacks, findPack, handleLibraryCommand };

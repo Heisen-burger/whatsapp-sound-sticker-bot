@@ -1,6 +1,6 @@
 {
   "name": "whatsapp-sound-sticker-bot",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "WhatsApp bot that turns videos into animated stickers with sound.",
   "main": "index.js",
   "bin": {

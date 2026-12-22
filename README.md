@@ -348,6 +348,22 @@ sound sticker per video: an intro message, the stickers one by one, and a summar
 - WhatsApp gives bots no way to create an installable sticker pack, so a pack is a series of stickers.
   Save the ones you like from the chat.
 
+### Native sticker packs (experimental)
+
+With `PACK_FORMAT=native` or `both` the bot also sends one WhatsApp **sticker pack** (the message with an
+"Add" button) built from the videos. The code follows third-party protocol notes and could not be tested
+against a real account while it was written: if no pack arrives, the log line `native pack ... failed` or the
+absence of `native pack ... sent` says where it stopped, and the stickers sent as usual still arrive with `both`.
+
+- The sound goes inside the pack the way a pack with sound found in a WhatsApp channel stores it: one
+  `<name>.opus` file per sticker in the zip, described by field 8 of the pack sticker and named by
+  `sound-sha256` in the sticker's EXIF metadata. Set `PACK_NATIVE_AUDIO=0`
+  to build the pack without sound (plain WebP) if WhatsApp refuses it. `both` also sends the stickers with sound
+  as separate messages.
+- To study a pack that has sound (for example from a channel), start the bot with `DEBUG=1` and forward that
+  pack to it. The log shows every field of the message (also the ones this bot does not know) and the type of
+  each file in its zip (`RAW-IN incoming sticker pack`, `PACK-IN`).
+
 ### Packs kept on your computer
 
 Put zips of videos in the `packs` folder next to the bot (`PACKS_DIR`), for example `packs/Funny cats.zip`.
@@ -419,6 +435,12 @@ Settings are environment variables. The easiest way is a `.env` file next to the
 | `MAX_PACK_STICKERS` | `30` | Videos used per pack; extra ones are left out and reported. |
 | `PACK_SEND_DELAY_MS` | `1500` | Pause between the stickers of a pack. |
 | `PACK_JOB_TIMEOUT_SECONDS` | `1800` | Time limit of a whole pack (single videos use `JOB_TIMEOUT_SECONDS`). |
+| `PACK_FORMAT` | `stickers` | What a pack becomes: `stickers` (one sound sticker per video), `native` (one WhatsApp sticker pack, **experimental**, with the sound of each sticker) or `both`. See [Native sticker packs](#native-sticker-packs-experimental). |
+| `PACK_NATIVE_AUDIO` | `1` | `0` builds the native pack without the sound of each sticker. |
+| `PACK_PUBLISHER` | `Sound Sticker Bot` | Publisher name shown on a native pack. |
+| `CONVERSION_CACHE` | `1` | Keeps the converted sticker and audio of videos in the packs folder and in `send` jobs, so the same video is not converted twice. Packs received in a chat are never cached. |
+| `CACHE_DIR` | `cache` | Where converted videos are kept. |
+| `CACHE_MAX_MB` | `500` | Size limit of the cache; the oldest files go first. |
 | `PACKS_DIR` | `packs` | Folder with the zips that `!a <name>` sends. |
 | `PACKS_ANYONE` | `1` | `0` accepts `!a <name>` only from the account running the bot; by default anyone who writes to the bot can request a pack. |
 | `OUTBOX` | `1` | `0` turns off the folder watcher used by `send`. |

@@ -72,3 +72,14 @@ test('a zip of videos becomes a pack: good videos are sent, the silent one is sk
     for (const { webp, audio } of sent) assert.ok(Math.abs(audio.duration - webp.duration) < 0.05);
     assert.match(texts.at(-1), /2 of 3 stickers sent\.\nSkipped 2-silent\.mp4: That video has no audio/);
 }, { timeout: 120_000 });
+
+test('a converted sticker keeps its animation after the pack metadata is written', async (t) => {
+    if (ffmpegError) return t.skip(ffmpegError);
+    const { convertToSticker } = require('../../src/media/sticker');
+    const { setStickerMetadata } = require('../../src/media/webp-exif');
+    const file = path.join(dir, 'meta.webp');
+    await convertToSticker(await makeVideo('meta.mp4', 2), file, 2, { maxBytes: MAX_BYTES, maxFrames: 250 });
+    const before = fs.readFileSync(file);
+    const after = setStickerMetadata(before, { 'sound-sha256': 'x' });
+    assert.deepEqual(parseWebp(after), parseWebp(before));
+});

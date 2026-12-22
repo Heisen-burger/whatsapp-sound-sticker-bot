@@ -8,6 +8,7 @@ health.json
 outputs/
 outbox/
 packs/
+cache/
 salidas/
 temp_*
 

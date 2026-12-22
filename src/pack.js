@@ -3,9 +3,9 @@
 /**
  * Sticker packs: many videos become many sound stickers sent to one chat.
  *
- * WhatsApp has no way for a linked-device client to create an installable
- * sticker pack, so a pack here is an intro message followed by the stickers,
- * one after the other, and a closing summary.
+ * A pack is an intro message, the sound stickers one after the other and a closing
+ * summary. `PACK_FORMAT` can add, or send instead, one native WhatsApp sticker pack
+ * (experimental, see `whatsapp/sticker-pack.js`).
  *
  * Two entry points feed the same sender:
  * - {@link handlePackCommand}: a zip received in a chat, answered in that chat;
@@ -25,6 +25,8 @@ const { downloadBuffer, makeSoundSticker } = require('./handlers');
 const { normalizeNumber } = require('./phone');
 const { extractVideos, isVideoName, isZipName } = require('./zip');
 const { sendSoundSticker, sendText, CONNECTION_WAIT_MS } = require('./whatsapp/send');
+const { sendNativePack, makeTrayImages, maxStickersPerPack } = require('./whatsapp/sticker-pack');
+const { cacheFor } = require('./conversion-cache');
 
 const MAX_NAME_LENGTH = 60;
 
@@ -82,17 +84,34 @@ function packNameOf(document) {
  * @param {string} options.name Pack name for the intro message.
  * @param {any} [options.quoted] Message the intro replies to.
  * @param {string[]} [options.notes] Extra lines for the closing summary.
+ * @param {ReturnType<typeof import('./conversion-cache').createConversionCache> | null} [options.cache]
+ *        Reuses videos converted before (only for packs the owner supplies).
  * @param {object} [steps] Replaceable in tests.
+ *
+ * `config.packFormat` picks what the chat gets: `stickers` (one sound sticker per video, the default),
+ * `native` (one WhatsApp sticker pack with the sound of each sticker) or `both` (the sound stickers, then the pack).
  * @returns {Promise<PackResult>}
  */
-async function sendStickerPack({ connection, config, signal }, chat, items, { name, quoted, notes = [] }, steps = {}) {
-    const { makeSticker = makeSoundSticker, sendSticker = sendSoundSticker, sendMessage = sendText } = steps;
+async function sendStickerPack({ connection, config, signal }, chat, items, { name, quoted, notes = [], cache = null }, steps = {}) {
+    const {
+        makeSticker = makeSoundSticker, sendSticker = sendSoundSticker, sendMessage = sendText,
+        makeTray = makeTrayImages, sendPack = sendNativePack
+    } = steps;
+    const format = config.packFormat || 'stickers';
+    const wantsPack = format !== 'stickers';
+    /** @type {Array<{ name: string, webp: Buffer }>} */
+    const packStickers = [];
+    /** @type {{ trayPng: Buffer, thumbnailJpg: Buffer } | null} */
+    let trayImages = null;
+    const extraNotes = [];
     const work = createWorkDir(config);
     /** @type {PackResult} */
     const result = { total: items.length, sent: 0, failed: [] };
     try {
-        await sendMessage(connection, chat, `Sticker pack "${name}": making ${items.length} sticker${items.length === 1 ? '' : 's'}. ` +
-            'They arrive one by one.', quoted);
+        const count = `${items.length} sticker${items.length === 1 ? '' : 's'}`;
+        await sendMessage(connection, chat, format === 'native'
+            ? `Sticker pack "${name}": making a pack of ${count}.`
+            : `Sticker pack "${name}": making ${count}. They arrive one by one${wantsPack ? ', then the pack' : ''}.`, quoted);
 
         for (const [index, item] of items.entries()) {
             if (signal && signal.aborted) break;
@@ -101,16 +120,42 @@ async function sendStickerPack({ connection, config, signal }, chat, items, { na
             const video = item.file || path.join(folder, 'input.mp4');
             const webp = path.join(folder, 'sticker.webp');
             const ogg = path.join(folder, 'audio.ogg');
+            const ensureVideo = () => {
+                if (!item.file && !fs.existsSync(video)) fs.writeFileSync(video, /** @type {Uint8Array} */ (item.data));
+            };
             try {
-                if (!item.file) {
-                    fs.writeFileSync(video, /** @type {Uint8Array} */ (item.data));
-                    delete item.data;
+                const key = cache ? await cache.keyFor(item) : null;
+                let made = key ? cache.restore(key, { webp, ogg }) : null;
+                if (made) {
+                    log('CACHE', `${item.name}: converted before, reused`);
+                } else {
+                    ensureVideo();
+                    made = await makeSticker(config, { video, webp, ogg });
+                    if (key) cache.store(key, { webp, ogg, finalDuration: made.finalDuration });
                 }
-                const made = await makeSticker(config, { video, webp, ogg });
-                if (!item.file) fs.rmSync(video, { force: true });
-                await sendSticker(connection, chat, {
-                    webpPath: webp, oggPath: ogg, seconds: Math.max(1, Math.round(made.finalDuration)), debug: config.debug
-                });
+                if (wantsPack) {
+                    packStickers.push({
+                        name: item.name, webp: fs.readFileSync(webp), ogg: config.packNativeAudio === false ? undefined : fs.readFileSync(ogg)
+                    });
+                    if (!trayImages) {
+                        // A missing icon must not fail the sticker: the next video gets a try.
+                        try {
+                            trayImages = key ? cache.restoreTray(key) : null;
+                            if (!trayImages) {
+                                ensureVideo();
+                                trayImages = await makeTray(video, folder);
+                                if (key) cache.storeTray(key, trayImages);
+                            }
+                        } catch (error) {
+                            log('ERR', `no pack icon from "${item.name}": ${describeError(error)}`);
+                        }
+                    }
+                }
+                if (format !== 'native') {
+                    await sendSticker(connection, chat, {
+                        webpPath: webp, oggPath: ogg, seconds: Math.max(1, Math.round(made.finalDuration)), debug: config.debug
+                    });
+                }
                 result.sent++;
                 log('PACK', `${index + 1}/${items.length} sent | ${item.name} | chat=${chat}`);
             } catch (error) {
@@ -118,9 +163,11 @@ async function sendStickerPack({ connection, config, signal }, chat, items, { na
                 result.failed.push({ name: item.name, reason });
                 log('ERR', `pack item ${index + 1}/${items.length} "${item.name}" failed: ${describeError(error)}`);
             } finally {
+                delete item.data;
                 if (!work.persistent) fs.rmSync(folder, { recursive: true, force: true });
             }
-            if (index < items.length - 1 && config.packSendDelayMs > 0) await sleep(config.packSendDelayMs);
+            // The pause spaces out messages; a native-only pack sends none while converting.
+            if (format !== 'native' && index < items.length - 1 && config.packSendDelayMs > 0) await sleep(config.packSendDelayMs);
         }
 
         if (signal && signal.aborted) {
@@ -128,9 +175,35 @@ async function sendStickerPack({ connection, config, signal }, chat, items, { na
             return result;
         }
 
+        if (wantsPack && packStickers.length > 0) {
+            const limit = maxStickersPerPack(config.packNativeAudio !== false);
+            const left = packStickers.splice(limit);
+            if (left.length) {
+                extraNotes.push(`A WhatsApp sticker pack holds at most ${limit} stickers; ${left.length} are not in it.`);
+                if (format === 'native') {
+                    result.sent -= left.length;
+                }
+            }
+            try {
+                if (!trayImages) throw new Error('no pack icon could be made');
+                const sentPack = await sendPack(connection, chat, {
+                    name, publisher: config.packPublisher || 'Sound Sticker Bot', stickers: packStickers, ...trayImages, dir: work.dir, debug: config.debug
+                });
+                log('PACK', `native pack "${name}" sent | ${sentPack.stickers} sticker(s), ${Math.round(sentPack.zipBytes / 1024)} KB | chat=${chat}`);
+            } catch (error) {
+                log('ERR', `native pack "${name}" failed: ${describeError(error)}${error && error.stack ? `\n${error.stack}` : ''}`);
+                if (format === 'native') {
+                    result.failed.push(...packStickers.map((sticker) => ({ name: sticker.name, reason: 'the pack could not be sent' })));
+                    result.sent = 0;
+                } else {
+                    extraNotes.push('The sticker pack itself could not be sent.');
+                }
+            }
+        }
+
         const lines = [`Pack "${name}": ${result.sent} of ${result.total} stickers sent.`];
         for (const failure of result.failed) lines.push(`Skipped ${failure.name}: ${failure.reason}`);
-        lines.push(...notes);
+        lines.push(...extraNotes, ...notes);
         await sendMessage(connection, chat, lines.join('\n'));
         return result;
     } finally {
@@ -232,6 +305,7 @@ async function handleOutboxJob({ connection, config, signal }, job) {
 
     const result = await sendStickerPack({ connection, config, signal }, registered.jid || `${digits}@s.whatsapp.net`, items, {
         name: cleanPackName(job.name, 'Sticker pack'),
+        cache: cacheFor(config),
         notes: [...notes, ...unreadable.map((item) => `Skipped ${item.name}: ${item.reason}`)]
     });
     result.failed.push(...unreadable);

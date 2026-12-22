@@ -344,6 +344,10 @@ function createBot(config, {
     function handleMessage(message, sock, delivery) {
         if (!message || !message.message || !message.key) return;
 
+        if (config.debug) {
+            log('DEBUG', `incoming message | ${Object.keys(message.message).join(', ')} | chat=${message.key.remoteJid} | fromMe=${Boolean(message.key.fromMe)}`);
+        }
+
         const sticker = message.message.stickerMessage;
         if (config.debug && sticker && sticker.fileSha256 && sock) {
             analyzeIncomingSticker(sock, message, sticker)
@@ -446,6 +450,7 @@ function createBot(config, {
  */
 async function startBot(config) {
     const bot = createBot(config);
+    if (config.logFile) log('CONFIG', `the log is also written to ${config.logFile}`);
     log('CONFIG', `command ${config.command} | max ${config.maxSeconds}s | max frames ${config.maxFrames} | ` +
         `audio ${config.audioKbps} kbps | lead ${config.audioLeadMs}ms | ${config.catchUpOnStart ? 'catches up on start' : 'new commands only on start'} | ` +
         `missed during reconnections up to ${formatAge(config.maxMessageAgeSeconds)} | ` +

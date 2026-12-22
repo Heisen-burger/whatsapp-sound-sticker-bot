@@ -349,6 +349,22 @@ con sonido por cada video: un mensaje de introducción, los stickers uno a uno y
 - WhatsApp no permite que un bot cree un paquete de stickers instalable, así que un paquete es una serie de
   stickers. Guarda los que te gusten desde el chat.
 
+### Paquetes de stickers nativos (experimental)
+
+Con `PACK_FORMAT=native` o `both` el bot envía además un **paquete de stickers** de WhatsApp (el mensaje con
+botón "Agregar") hecho con los videos. El código sigue notas de protocolo de terceros y no se pudo probar con una
+cuenta real: si no llega ningún paquete, el registro muestra `native pack ... failed`, o no muestra
+`native pack ... sent`. Con `both` los stickers enviados como siempre llegan igual.
+
+- El sonido va dentro del paquete como lo guarda un paquete con sonido encontrado en un canal de WhatsApp: un
+  archivo `<nombre>.opus` por sticker en el zip, descrito en el campo 8 del sticker del paquete y citado como
+  `sound-sha256` en los metadatos EXIF del sticker. Con
+  `PACK_NATIVE_AUDIO=0` el paquete se construye sin sonido (WebP normal) si WhatsApp lo rechaza. `both` envía
+  además los stickers con sonido como mensajes separados.
+- Para estudiar un paquete que sí tiene sonido (por ejemplo de un canal), inicia el bot con `DEBUG=1` y reenvíale
+  ese paquete. El registro muestra todos los campos del mensaje (también los que este bot no conoce) y el tipo de
+  cada archivo de su zip (`RAW-IN incoming sticker pack`, `PACK-IN`).
+
 ### Paquetes guardados en tu computador
 
 Pon zips de videos en la carpeta `packs` junto al bot (`PACKS_DIR`), por ejemplo `packs/Gatos graciosos.zip`.
@@ -419,6 +435,12 @@ La configuración se hace con variables de entorno. Lo más fácil es un archivo
 | `MAX_PACK_STICKERS` | `30` | Videos usados por paquete; los sobrantes se omiten y se avisa. |
 | `PACK_SEND_DELAY_MS` | `1500` | Pausa entre los stickers de un paquete. |
 | `PACK_JOB_TIMEOUT_SECONDS` | `1800` | Límite de tiempo de un paquete completo (los videos sueltos usan `JOB_TIMEOUT_SECONDS`). |
+| `PACK_FORMAT` | `stickers` | En qué se convierte un paquete: `stickers` (un sticker con sonido por video), `native` (un paquete de stickers de WhatsApp, **experimental**, con el sonido de cada sticker) o `both`. |
+| `PACK_NATIVE_AUDIO` | `1` | `0` construye el paquete nativo sin el sonido de cada sticker. |
+| `PACK_PUBLISHER` | `Sound Sticker Bot` | Nombre del publicador que muestra un paquete nativo. |
+| `CONVERSION_CACHE` | `1` | Guarda el sticker y el audio convertidos de los videos de la carpeta de paquetes y de los trabajos de `send`, para no convertir dos veces el mismo video. Los paquetes recibidos en un chat nunca se guardan. |
+| `CACHE_DIR` | `cache` | Dónde se guardan los videos convertidos. |
+| `CACHE_MAX_MB` | `500` | Límite de tamaño de la caché; se borran primero los archivos más antiguos. |
 | `PACKS_DIR` | `packs` | Carpeta con los zips que envía `!a <nombre>`. |
 | `PACKS_ANYONE` | `1` | `0` acepta `!a <nombre>` solo de la cuenta que ejecuta el bot; por defecto cualquiera que le escriba al bot puede pedir un paquete. |
 | `OUTBOX` | `1` | `0` desactiva la vigilancia de carpeta que usa `send`. |

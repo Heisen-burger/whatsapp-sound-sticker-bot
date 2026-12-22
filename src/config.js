@@ -83,6 +83,13 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
         packSendDelayMs: parseNumber(env.PACK_SEND_DELAY_MS, 1500, { min: 0, max: 30_000 }),
         packJobTimeoutMs: parseNumber(env.PACK_JOB_TIMEOUT_SECONDS, 1800, { min: 60 }) * 1000,
 
+        packFormat: ['stickers', 'native', 'both'].includes(String(env.PACK_FORMAT || '').trim().toLowerCase())
+            ? String(env.PACK_FORMAT).trim().toLowerCase() : 'stickers',
+        packNativeAudio: parseFlag(env.PACK_NATIVE_AUDIO, true),
+        packPublisher: (env.PACK_PUBLISHER || 'Sound Sticker Bot').trim().slice(0, 128),
+        cache: parseFlag(env.CONVERSION_CACHE, true),
+        cacheDir: path.resolve(cwd, env.CACHE_DIR || 'cache'),
+        cacheMaxBytes: parseNumber(env.CACHE_MAX_MB, 500, { min: 10 }) * MB,
         packsDir: path.resolve(cwd, env.PACKS_DIR || 'packs'),
         packsAnyone: parseFlag(env.PACKS_ANYONE, true),
 
@@ -110,6 +117,7 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
         outputsDir: path.resolve(cwd, env.OUTPUTS_DIR || 'outputs'),
         keepOutputs: parseNumber(env.KEEP_OUTPUTS, 15, { min: 1 }),
 
+        logFile: env.LOG_FILE ? path.resolve(cwd, env.LOG_FILE) : (debug ? path.resolve(cwd, 'debug.log') : null),
         debug,
         verifyUpload: parseFlag(env.VERIFY_UPLOAD, debug)
     });

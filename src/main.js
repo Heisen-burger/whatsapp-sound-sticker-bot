@@ -8,10 +8,11 @@
 const dns = require('node:dns');
 const { proto } = require('@whiskeysockets/baileys');
 const { loadEnvFile, loadConfig } = require('./config');
-const { log, silenceSignalSessionDumps } = require('./logger');
+const { log, setLogFile, silenceSignalSessionDumps } = require('./logger');
 const { describeError } = require('./retry');
 const { assertFfmpegReady, setProcessTimeout } = require('./media/ffmpeg');
 const { installStickerAudioPatch } = require('./sticker-audio-patch');
+const { installPackAudioPatch } = require('./pack-audio-patch');
 const { installDecodeInspector } = require('./whatsapp/inspect');
 const { startBot } = require('./bot');
 const { startHealthReporter } = require('./health');
@@ -73,12 +74,14 @@ async function main() {
     loadEnvFile();
     const config = loadConfig();
 
+    if (config.logFile) setLogFile(config.logFile);
     silenceSignalSessionDumps();
     installProcessHandlers();
     setProcessTimeout(config.ffmpegTimeoutMs);
     log('START', await assertFfmpegReady());
 
     installStickerAudioPatch(proto);
+    installPackAudioPatch(proto);
     if (config.debug) installDecodeInspector(proto, config.command);
 
     const cleanups = [];

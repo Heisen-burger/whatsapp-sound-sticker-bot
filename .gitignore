@@ -9,7 +9,10 @@ auth_info*/
 # Media produced or received while running the bot
 outputs/
 outbox/
+*.log
+*.log.old
 packs/
+cache/
 salidas/
 temp_*
 *.mp4

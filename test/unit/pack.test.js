@@ -33,9 +33,11 @@ function harness({ failOn = {} } = {}) {
     return {
         texts, stickers,
         steps: {
-            makeSticker: async (cfg, { video }) => {
+            makeSticker: async (cfg, { video, webp, ogg }) => {
                 const name = fs.existsSync(video) ? fs.readFileSync(video, 'utf8') : path.basename(video);
                 if (failOn[name]) throw failOn[name];
+                fs.writeFileSync(webp, `webp-${name}`);
+                fs.writeFileSync(ogg, `ogg-${name}`);
                 return { finalDuration: 2 };
             },
             sendSticker: async (connection, chat) => { stickers.push(chat); },
@@ -87,4 +89,83 @@ test('handleOutboxJob without any video fails instead of sending an empty pack',
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+/** Like harness(), plus recording of the native pack. */
+function packHarness(options) {
+    const h = harness(options);
+    h.packs = [];
+    h.steps.makeTray = async () => ({ trayPng: Buffer.from('png'), thumbnailJpg: Buffer.from('jpg') });
+    h.steps.sendPack = async (connection, chat, pack) => {
+        if (h.packFails) throw new Error('upload refused');
+        h.packs.push({ chat, name: pack.name, publisher: pack.publisher, stickers: pack.stickers.map((s) => s.name), sound: pack.stickers.map((s) => Boolean(s.ogg)) });
+        return { stickerPackId: 'id', stickers: pack.stickers.length, zipBytes: 2048 };
+    };
+    return h;
+}
+const items3 = () => ['a', 'b', 'c'].map((n) => ({ name: `${n}.mp4`, data: Buffer.from(n) }));
+
+test('format "stickers" never builds a native pack', async () => {
+    const h = packHarness();
+    await sendStickerPack({ connection: {}, config }, 'chat', items3(), { name: 'P' }, h.steps);
+    assert.equal(h.packs.length, 0);
+    assert.equal(h.stickers.length, 3);
+});
+
+test('format "both" sends the sound stickers, then one native pack with every sticker that worked', async () => {
+    const h = packHarness({ failOn: { b: new UserError('That video has no audio, so it cannot become a sticker with sound.') } });
+    const result = await sendStickerPack({ connection: {}, config: { ...config, packFormat: 'both', packPublisher: 'Me' } }, 'chat', items3(), { name: 'P' }, h.steps);
+    assert.equal(h.stickers.length, 2);
+    assert.deepEqual(h.packs, [{ chat: 'chat', name: 'P', publisher: 'Me', stickers: ['a.mp4', 'c.mp4'], sound: [true, true] }]);
+    assert.equal(result.sent, 2);
+    assert.match(h.texts[0], /then the pack/);
+});
+
+test('format "native" sends only the pack', async () => {
+    const h = packHarness();
+    const result = await sendStickerPack({ connection: {}, config: { ...config, packFormat: 'native' } }, 'chat', items3(), { name: 'P' }, h.steps);
+    assert.equal(h.stickers.length, 0);
+    assert.equal(h.packs[0].stickers.length, 3);
+    assert.equal(result.sent, 3);
+    assert.match(h.texts[0], /making a pack of 3 stickers/);
+});
+
+test('when the native pack fails, "both" keeps the stickers and says so, "native" reports nothing sent', async () => {
+    const both = packHarness();
+    both.packFails = true;
+    const r1 = await sendStickerPack({ connection: {}, config: { ...config, packFormat: 'both' } }, 'chat', items3(), { name: 'P' }, both.steps);
+    assert.equal(r1.sent, 3);
+    assert.match(both.texts.at(-1), /The sticker pack itself could not be sent\./);
+
+    const native = packHarness();
+    native.packFails = true;
+    const r2 = await sendStickerPack({ connection: {}, config: { ...config, packFormat: 'native' } }, 'chat', items3(), { name: 'P' }, native.steps);
+    assert.equal(r2.sent, 0);
+    assert.equal(r2.failed.length, 3);
+});
+
+test('PACK_NATIVE_AUDIO=0 builds the pack without sound', async () => {
+    const h = packHarness();
+    await sendStickerPack({ connection: {}, config: { ...config, packFormat: 'native', packNativeAudio: false } }, 'chat', items3(), { name: 'P' }, h.steps);
+    assert.deepEqual(h.packs[0].sound, [false, false, false]);
+});
+
+test('a tray icon that cannot be made does not fail the stickers, and a native-only pack reports nothing sent', async () => {
+    for (const [packFormat, sent] of [['both', 3], ['native', 0]]) {
+        const h = packHarness();
+        h.steps.makeTray = async () => { throw new Error('ffmpeg'); };
+        const result = await sendStickerPack({ connection: {}, config: { ...config, packFormat } }, 'chat', items3(), { name: 'P' }, h.steps);
+        assert.equal(result.sent, sent, packFormat);
+        assert.equal(h.packs.length, 0);
+        assert.equal(h.stickers.length, packFormat === 'both' ? 3 : 0);
+    }
+});
+
+test('a native pack with sound is cut at 32 stickers, the 65 files a pack zip holds', async () => {
+    const h = packHarness();
+    const items = Array.from({ length: 35 }, (_, i) => ({ name: `${i}.mp4`, data: Buffer.from(`v${i}`) }));
+    const result = await sendStickerPack({ connection: {}, config: { ...config, packFormat: 'native' } }, 'chat', items, { name: 'P' }, h.steps);
+    assert.equal(h.packs[0].stickers.length, 32);
+    assert.equal(result.sent, 32);
+    assert.match(h.texts.at(-1), /at most 32 stickers; 3 are not in it/);
 });

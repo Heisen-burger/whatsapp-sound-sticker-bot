@@ -18,7 +18,7 @@
 
 const fs = require('node:fs');
 const { prepareWAMessageMedia, generateWAMessageFromContent, proto } = require('@whiskeysockets/baileys');
-const { log } = require('../logger');
+const { log, dump } = require('../logger');
 const { runStep } = require('../retry');
 const { computeWaveform } = require('../media/audio');
 const { STICKER_SIZE } = require('../media/sticker');
@@ -139,7 +139,7 @@ async function sendSoundSticker(connection, chatJid, { webpPath, oggPath, second
     }
 
     const encoded = Buffer.from(proto.Message.encode(message.message).finish());
-    if (debug) console.log(`[RAW-OUT] outgoing message:\n${describeRawFields(encoded)}`);
+    if (debug) dump(`[RAW-OUT] outgoing message:\n${describeRawFields(encoded)}`);
     const audioSize = embeddedAudioSize(encoded);
     log('CHECK', audioSize !== null
         ? `audio embedded in the sticker (${audioSize} bytes, ${seconds}s)`
