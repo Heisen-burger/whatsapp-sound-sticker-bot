@@ -14,6 +14,8 @@ const path = require('node:path');
 /** WhatsApp rejects animated stickers heavier than this. */
 const MAX_STICKER_BYTES = 500 * 1024;
 
+const MB = 1024 * 1024;
+
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
 
@@ -74,6 +76,19 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
         maxSeconds: parseNumber(env.MAX_SECONDS, 25, { min: 1, max: 60 }),
         maxFrames: parseNumber(env.MAX_FRAMES, 250, { min: 30, max: 1000 }),
         maxStickerBytes: MAX_STICKER_BYTES,
+
+        maxZipBytes: parseNumber(env.MAX_ZIP_MB, 50, { min: 1, max: 500 }) * MB,
+        maxZipUncompressedBytes: parseNumber(env.MAX_ZIP_UNCOMPRESSED_MB, 300, { min: 10, max: 2000 }) * MB,
+        maxPackStickers: parseNumber(env.MAX_PACK_STICKERS, 30, { min: 1, max: 200 }),
+        packSendDelayMs: parseNumber(env.PACK_SEND_DELAY_MS, 1500, { min: 0, max: 30_000 }),
+        packJobTimeoutMs: parseNumber(env.PACK_JOB_TIMEOUT_SECONDS, 1800, { min: 60 }) * 1000,
+
+        packsDir: path.resolve(cwd, env.PACKS_DIR || 'packs'),
+        packsAnyone: parseFlag(env.PACKS_ANYONE, true),
+
+        outboxDir: path.resolve(cwd, env.OUTBOX_DIR || 'outbox'),
+        outbox: parseFlag(env.OUTBOX, true),
+        outboxPollMs: parseNumber(env.OUTBOX_POLL_SECONDS, 2, { min: 1, max: 60 }) * 1000,
 
         audioKbps: parseNumber(env.AUDIO_KBPS, 32, { min: 8, max: 128 }),
         audioLeadMs: parseNumber(env.AUDIO_LEAD_MS, 100, { min: 0, max: 2000 }),

@@ -61,3 +61,8 @@ test('session lock is on by default and the health file is optional', () => {
     assert.equal(custom.sessionLock, false);
     assert.equal(custom.healthFile, require('node:path').resolve('/work', 'state/health.json'));
 });
+
+test('pack requests are open to everyone by default and PACKS_ANYONE=0 restricts them', () => {
+    assert.equal(loadConfig({}, '/tmp').packsAnyone, true);
+    assert.equal(loadConfig({ PACKS_ANYONE: '0' }, '/tmp').packsAnyone, false);
+});

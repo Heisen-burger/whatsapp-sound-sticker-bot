@@ -56,6 +56,9 @@ antes de usarlo.
 ## Características
 
 - Stickers con sonido a partir de cualquier video con audio, hasta 25 s por defecto (configurable).
+- **Paquetes de stickers:** envía un `.zip` de videos y recibes un sticker por cada video ([detalles](#paquetes-de-stickers-desde-un-zip)).
+- **Paquetes en tu computador:** guarda zips en una carpeta y envía uno a cualquier chat con `!a <nombre>` ([detalles](#paquetes-guardados-en-tu-computador)).
+- **Enviar desde tu computador:** encola videos o zips con `send --to <número>` y el bot los entrega como stickers a ese número ([detalles](#enviar-desde-tu-computador)).
 - Codificación que se adapta al contenido: elige los mejores fps y calidad que caben en 500 KB
   ([detalles](#cómo-se-codifican-los-videos-largos)).
 - Audio y animación duran lo mismo al milisegundo, así el sonido no se desfasa cuando el sticker se repite.
@@ -333,6 +336,64 @@ Notas:
 - También funciona en grupos: cualquier integrante puede usarlo (ver [riesgos](#5-usar-un-bot-en-grupos)).
 - Las versiones de WhatsApp que no soportan stickers con sonido muestran solo la animación.
 
+### Paquetes de stickers desde un zip
+
+Envía un `.zip` de videos **como documento** con `!a` como texto. El bot lo abre y responde con un sticker
+con sonido por cada video: un mensaje de introducción, los stickers uno a uno y un resumen.
+
+- El texto después del comando es el nombre del paquete: `!a Gatos graciosos`. Sin texto se usa el nombre del zip.
+- Los videos se envían por orden de nombre (`2.mp4` antes que `10.mp4`).
+- Un video que falla (sin audio, ilegible) se omite y aparece en el resumen; los demás llegan igual.
+- Se ignoran carpetas, archivos ocultos, metadatos de macOS y todo lo que no sea video.
+- Límites (ver [Configuración](#configuración)): tamaño del zip, tamaño descomprimido, cantidad de videos.
+- WhatsApp no permite que un bot cree un paquete de stickers instalable, así que un paquete es una serie de
+  stickers. Guarda los que te gusten desde el chat.
+
+### Paquetes guardados en tu computador
+
+Pon zips de videos en la carpeta `packs` junto al bot (`PACKS_DIR`), por ejemplo `packs/Gatos graciosos.zip`.
+Después, en **cualquier** chat de WhatsApp, escribe:
+
+```text
+!a Gatos graciosos
+```
+
+El bot envía ese paquete al chat, así que lo recibe la persona con quien hablas. No hay que escribir ningún número.
+
+- `!a list` muestra los paquetes. El nombre no distingue mayúsculas, `.zip` es opcional y basta el comienzo
+  cuando un solo paquete empieza así (`!a gat`).
+- Cualquiera que le escriba al bot puede pedir un paquete, así que todos los zips de la carpeta están a su
+  alcance. Con `PACKS_ANYONE=0` solo se acepta la petición de la cuenta que ejecuta el bot (escrita desde su propio celular).
+- Docker: la carpeta es `/data/packs` en el volumen: `docker compose cp "Gatos graciosos.zip" bot:/data/packs/`.
+- Los mensajes del bot (introducción, stickers, resumen y errores como un nombre desconocido) van a ese
+  chat; borra después la línea `!a ...` si no quieres que la otra persona la vea.
+
+### Enviar desde tu computador
+
+El bot es el único proceso que puede usar la sesión de WhatsApp, así que `send` no se conecta por su cuenta:
+deja un trabajo en la carpeta `outbox` y el bot en ejecución lo entrega.
+
+```bash
+node index.js send --to 393331234567 clip1.mp4 clip2.mp4
+node index.js send --to 393331234567 --name "Gatos graciosos" --wait gatos.zip
+```
+
+Con el ejecutable usa `sound-sticker-bot send ...` en lugar de `node index.js send ...`.
+
+- `--to` recibe el número en formato internacional (`393331234567`; `+39 333 123 4567` también sirve).
+  El bot comprueba que el número esté en WhatsApp.
+- Puedes mezclar videos y zips; cada video se convierte en un sticker del mismo paquete.
+- `--wait` espera a que el bot termine e indica cuántos stickers llegaron (código de salida 1 si falla).
+  Sin `--wait` el comando termina en cuanto el trabajo queda en cola.
+- Ejecuta `send` desde la carpeta donde corre el bot (o usa el mismo `OUTBOX_DIR`): ambos leen allí el `.env`.
+  Un trabajo encolado con el bot detenido se envía cuando arranca.
+- Docker: copia primero los archivos al contenedor, por ejemplo
+  `docker compose cp videos.zip bot:/tmp/` y luego
+  `docker compose exec bot node /app/index.js send --to 393331234567 /tmp/videos.zip`.
+- La carpeta no abre ningún puerto de red: solo quien pueda escribir en ella puede encolar un trabajo.
+  Los archivos del trabajo se borran tras el envío; solo queda un pequeño archivo de resultado.
+- Enviar stickers a quien no los pidió es la forma más rápida de que bloqueen la cuenta. Úsalo con tus propios contactos.
+
 ---
 
 ## Configuración
@@ -353,6 +414,16 @@ La configuración se hace con variables de entorno. Lo más fácil es un archivo
 | `CATCH_UP_ON_START` | `0` | Al iniciar, el bot solo escucha los mensajes nuevos. `1` también procesa los comandos enviados mientras no estaba corriendo. |
 | `MAX_MESSAGE_AGE_SECONDS` | `600` | Los comandos perdidos durante una reconexión se procesan si son más recientes que esto; los más viejos quedan en el log y se pide reenviarlos en el chat. |
 | `JOB_TIMEOUT_SECONDS` | `300` | Un trabajo que tarde más que esto se abandona y se informa, para que no bloquee la cola. |
+| `MAX_ZIP_MB` | `50` | Zip más grande aceptado desde un chat. |
+| `MAX_ZIP_UNCOMPRESSED_MB` | `300` | Tamaño total máximo de los videos dentro de un zip, comprobado antes de descomprimir. |
+| `MAX_PACK_STICKERS` | `30` | Videos usados por paquete; los sobrantes se omiten y se avisa. |
+| `PACK_SEND_DELAY_MS` | `1500` | Pausa entre los stickers de un paquete. |
+| `PACK_JOB_TIMEOUT_SECONDS` | `1800` | Límite de tiempo de un paquete completo (los videos sueltos usan `JOB_TIMEOUT_SECONDS`). |
+| `PACKS_DIR` | `packs` | Carpeta con los zips que envía `!a <nombre>`. |
+| `PACKS_ANYONE` | `1` | `0` acepta `!a <nombre>` solo de la cuenta que ejecuta el bot; por defecto cualquiera que le escriba al bot puede pedir un paquete. |
+| `OUTBOX` | `1` | `0` desactiva la vigilancia de carpeta que usa `send`. |
+| `OUTBOX_DIR` | `outbox` | Carpeta donde `send` encola los trabajos. |
+| `OUTBOX_POLL_SECONDS` | `2` | Cada cuánto busca el bot trabajos en cola. |
 | `FFMPEG_TIMEOUT_SECONDS` | `180` | Cualquier proceso de FFmpeg/FFprobe que tarde más que esto se termina a la fuerza. |
 | `SESSION_DIR` | `whatsapp_session` | Carpeta con las credenciales de WhatsApp. |
 | `PAIRING_NUMBER` | *(vacío)* | Número (dígitos, con código de país) para iniciar sesión con código de vinculación en vez de QR. |
@@ -469,6 +540,12 @@ src/
 ├── config.js                 Lectura de variables de entorno / .env
 ├── bot.js                    Enrutamiento de mensajes y ejecución de trabajos (todo comando tiene resultado)
 ├── handlers.js               Comando de sticker y comando de prueba (debug)
+├── pack.js                   Paquetes de stickers (zip en un chat, trabajos del outbox)
+├── zip.js                    Lectura segura de videos desde un zip
+├── library.js                Paquetes guardados en una carpeta, enviados con `!a <nombre>`
+├── outbox.js                 Carpeta por la que `send` entrega trabajos al bot
+├── cli-send.js               El comando `send`
+├── phone.js                  Normalización de números de teléfono
 ├── errors.js                 Errores para el usuario y explicaciones en el chat
 ├── queue.js                  Cola de trabajos con límite de concurrencia
 ├── retry.js                  Pasos cronometrados con límites de tiempo y reintentos

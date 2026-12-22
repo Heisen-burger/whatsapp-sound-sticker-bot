@@ -48,7 +48,8 @@ jobs:
           curl -fsSL -o "$ARCHIVE" \
             "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${{ matrix.ffmpeg_asset }}"
           case "$ARCHIVE" in
-            *.zip) unzip -q "$ARCHIVE" -d ffmpeg-extract ;;
+            # Git Bash on the Windows runner has no unzip; 7-Zip is preinstalled there.
+            *.zip) if command -v unzip >/dev/null; then unzip -q "$ARCHIVE" -d ffmpeg-extract; else 7z x -y -bso0 -offmpeg-extract "$ARCHIVE"; fi ;;
             *) tar -xf "$ARCHIVE" -C ffmpeg-extract ;;
           esac
 

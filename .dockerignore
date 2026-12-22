@@ -6,6 +6,8 @@ whatsapp_session*/
 *.lock
 health.json
 outputs/
+outbox/
+packs/
 salidas/
 temp_*
 

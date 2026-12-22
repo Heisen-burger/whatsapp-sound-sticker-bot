@@ -56,6 +56,9 @@ before using it.
 ## Features
 
 - Stickers with sound from any video with audio, up to 25 s by default (configurable).
+- **Sticker packs:** send a `.zip` of videos and get one sticker per video back ([details](#sticker-packs-from-a-zip)).
+- **Packs on your computer:** keep zips in a folder and send one to any chat with `!a <name>` ([details](#packs-kept-on-your-computer)).
+- **Send from your computer:** queue videos or zips with `send --to <number>` and the bot delivers them as stickers to that number ([details](#sending-from-your-computer)).
 - Content-aware encoding: picks the best frame rate and quality that fit in 500 KB
   ([details](#how-long-videos-are-encoded)).
 - Audio and animation lengths are matched to the millisecond, so the sound does not drift when the sticker loops.
@@ -332,6 +335,65 @@ Notes:
 - It also works in groups: any member can trigger it (see [risks](#5-running-a-bot-in-groups)).
 - WhatsApp clients that do not support stickers with sound show only the animation.
 
+### Sticker packs from a zip
+
+Send a `.zip` of videos **as a document** with `!a` as its caption. The bot opens it and replies with one
+sound sticker per video: an intro message, the stickers one by one, and a summary.
+
+- Text after the command names the pack: `!a Funny cats`. Without it the zip file name is used.
+- Videos are sent in name order (`2.mp4` before `10.mp4`).
+- A video that fails (no audio, unreadable) is skipped and named in the summary; the others still arrive.
+- Folders, hidden files, macOS metadata and anything that is not a video are ignored.
+- Limits (see [Configuration](#configuration)): zip size, unzipped size, number of videos.
+- WhatsApp gives bots no way to create an installable sticker pack, so a pack is a series of stickers.
+  Save the ones you like from the chat.
+
+### Packs kept on your computer
+
+Put zips of videos in the `packs` folder next to the bot (`PACKS_DIR`), for example `packs/Funny cats.zip`.
+Then, in **any** WhatsApp chat, write:
+
+```text
+!a Funny cats
+```
+
+The bot sends that pack to the chat, so the person you are talking to receives it. No phone number to type.
+
+- `!a list` shows the packs. The name ignores case, `.zip` is optional, and a start is enough when only
+  one pack begins with it (`!a fun`).
+- Anyone who writes to the bot can ask for a pack, so every zip in the folder is available to them. Set
+  `PACKS_ANYONE=0` to accept the request only from the account that runs the bot (typed on its own phone).
+- Docker: the folder is `/data/packs` in the volume: `docker compose cp "Funny cats.zip" bot:/data/packs/`.
+- The bot's messages (intro, stickers, summary, and an error such as an unknown name) go to that chat,
+  so delete the `!a ...` line afterwards if you do not want the other person to see it.
+
+### Sending from your computer
+
+The bot is the only process that can use the WhatsApp session, so `send` does not connect on its own: it
+drops a job into the `outbox` folder and the running bot delivers it.
+
+```bash
+node index.js send --to 393331234567 clip1.mp4 clip2.mp4
+node index.js send --to 393331234567 --name "Funny cats" --wait cats.zip
+```
+
+On the executable use `sound-sticker-bot send ...` instead of `node index.js send ...`.
+
+- `--to` takes the number in international format (`393331234567`, `+39 333 123 4567` also works).
+  The bot checks that the number is on WhatsApp.
+- Give any mix of videos and zips; every video becomes a sticker in one pack.
+- `--wait` stays until the bot has finished and prints how many stickers arrived (exit code 1 on failure).
+  Without it the command returns as soon as the job is queued.
+- Run `send` from the folder where the bot runs (or set the same `OUTBOX_DIR`): both read `.env` there.
+  A job queued while the bot is stopped is sent when it starts.
+- Docker: copy the files into the container first, for example
+  `docker compose cp clips.zip bot:/tmp/` then
+  `docker compose exec bot node /app/index.js send --to 393331234567 /tmp/clips.zip`.
+- The outbox has no network port: only someone who can write to the folder can queue a job.
+  The job files are deleted after sending; only a small result file is kept.
+- Sending stickers to people who did not ask for them is the fastest way to get an account banned.
+  Use it for your own contacts.
+
 ---
 
 ## Configuration
@@ -352,6 +414,16 @@ Settings are environment variables. The easiest way is a `.env` file next to the
 | `CATCH_UP_ON_START` | `0` | On start-up the bot only listens to new messages. `1` also processes commands sent while it was not running. |
 | `MAX_MESSAGE_AGE_SECONDS` | `600` | Commands missed during a reconnection are processed if they are younger than this; older ones are logged and answered with a request to send again. |
 | `JOB_TIMEOUT_SECONDS` | `300` | A job running longer than this is abandoned and reported, so it cannot block the queue. |
+| `MAX_ZIP_MB` | `50` | Largest zip accepted from a chat. |
+| `MAX_ZIP_UNCOMPRESSED_MB` | `300` | Largest total size of the videos inside a zip, checked before unzipping. |
+| `MAX_PACK_STICKERS` | `30` | Videos used per pack; extra ones are left out and reported. |
+| `PACK_SEND_DELAY_MS` | `1500` | Pause between the stickers of a pack. |
+| `PACK_JOB_TIMEOUT_SECONDS` | `1800` | Time limit of a whole pack (single videos use `JOB_TIMEOUT_SECONDS`). |
+| `PACKS_DIR` | `packs` | Folder with the zips that `!a <name>` sends. |
+| `PACKS_ANYONE` | `1` | `0` accepts `!a <name>` only from the account running the bot; by default anyone who writes to the bot can request a pack. |
+| `OUTBOX` | `1` | `0` turns off the folder watcher used by `send`. |
+| `OUTBOX_DIR` | `outbox` | Folder where `send` queues jobs. |
+| `OUTBOX_POLL_SECONDS` | `2` | How often the bot looks for queued jobs. |
 | `FFMPEG_TIMEOUT_SECONDS` | `180` | Any single FFmpeg/FFprobe process running longer than this is killed. |
 | `SESSION_DIR` | `whatsapp_session` | Folder holding the WhatsApp credentials. |
 | `PAIRING_NUMBER` | *(empty)* | Phone number (digits, with country code) to log in with a pairing code instead of a QR code. |
@@ -464,6 +536,12 @@ src/
 ├── config.js                 Environment / .env parsing
 ├── bot.js                    Message routing and job runner (every command gets an outcome)
 ├── handlers.js               Sticker command and debug test command
+├── pack.js                   Sticker packs (zip in a chat, jobs from the outbox)
+├── zip.js                    Safe reading of videos from a zip
+├── library.js                Packs kept in a folder, sent with `!a <name>`
+├── outbox.js                 Folder through which `send` hands jobs to the bot
+├── cli-send.js               The `send` command
+├── phone.js                  Phone number normalisation
 ├── errors.js                 User-facing errors and chat explanations
 ├── queue.js                  Concurrency-limited job queue
 ├── retry.js                  Timed pipeline steps with timeouts and retries

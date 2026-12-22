@@ -22,10 +22,14 @@
  */
 
 const { log, formatKb } = require('./logger');
-const { describeError, withTimeout } = require('./retry');
+const { describeError, withTimeout, StepTimeoutError } = require('./retry');
 const { createQueue } = require('./queue');
 const { UserError, userMessageFor } = require('./errors');
 const { handleStickerCommand, handleTestCommand } = require('./handlers');
+const { handlePackCommand, handleOutboxJob } = require('./pack');
+const { handleLibraryCommand, listPacks } = require('./library');
+const { createOutbox } = require('./outbox');
+const { isZipDocument } = require('./zip');
 const { analyzeIncomingSticker } = require('./whatsapp/inspect');
 const { createConnection } = require('./whatsapp/connection');
 const { sendText } = require('./whatsapp/send');
@@ -56,20 +60,67 @@ function videoOf(content) {
 }
 
 /**
+ * Returns the document payload of a message, unwrapping the same containers as
+ * {@link videoOf} (a document sent with a caption arrives as `documentWithCaptionMessage`).
+ *
+ * @param {any} content `message.message`
+ */
+function documentOf(content) {
+    let current = content;
+    for (let depth = 0; current && depth <= MAX_WRAPPER_DEPTH; depth++) {
+        if (current.documentMessage) return current.documentMessage;
+        const wrapper = CONTENT_WRAPPERS.map((key) => current[key]).find(Boolean);
+        current = wrapper && wrapper.message;
+    }
+    return null;
+}
+
+/**
+ * Returns the plain text of a message (typed text, or a text with a link preview).
+ *
+ * @param {any} content `message.message`
+ * @returns {string}
+ */
+function textOf(content) {
+    let current = content;
+    for (let depth = 0; current && depth <= MAX_WRAPPER_DEPTH; depth++) {
+        const text = current.conversation || (current.extendedTextMessage && current.extendedTextMessage.text);
+        if (text) return text;
+        const wrapper = CONTENT_WRAPPERS.map((key) => current[key]).find(Boolean);
+        current = wrapper && wrapper.message;
+    }
+    return '';
+}
+
+/**
  * Decides whether a message is a bot command: a video whose caption starts with
- * the command word (`!a`, `!A`, `!a whatever`). Pure function.
+ * the command word (`!a`, `!A`, `!a whatever`), or a zip document with such a caption
+ * (a sticker pack), or a plain text `!a <pack name>` that asks for a pack kept in the packs folder.
+ * Library requests are accepted from anyone who writes to the bot, or only from the account that runs it
+ * (messages typed on its own phone) when `PACKS_ANYONE=0`. Pure function.
  *
  * @param {any} message Incoming `WAMessage`.
  * @param {{ command: string, testCommand: string, debug: boolean }} config
- * @returns {{ kind: 'sticker' | 'test', video: any } | null}
+ * @returns {{ kind: 'sticker' | 'test', video: any } | { kind: 'pack', document: any } | { kind: 'library', query: string } | null}
  */
 function parseCommand(message, config) {
     if (!message || !message.message) return null;
     const video = videoOf(message.message);
     const firstWord = video?.caption?.trim().split(/\s+/)[0].toLowerCase();
-    if (!video || !firstWord) return null;
-    if (firstWord === config.command) return { kind: 'sticker', video };
-    if (config.debug && firstWord === config.testCommand) return { kind: 'test', video };
+    if (video && firstWord) {
+        if (firstWord === config.command) return { kind: 'sticker', video };
+        if (config.debug && firstWord === config.testCommand) return { kind: 'test', video };
+        return null;
+    }
+    const document = video ? null : documentOf(message.message);
+    const documentWord = document?.caption?.trim().split(/\s+/)[0].toLowerCase();
+    if (document && documentWord === config.command && isZipDocument(document)) return { kind: 'pack', document };
+    if (video || document) return null;
+
+    const [word, ...rest] = textOf(message.message).trim().split(/\s+/);
+    if (word && word.toLowerCase() === config.command && (message.key?.fromMe || config.packsAnyone)) {
+        return { kind: 'library', query: rest.join(' ') };
+    }
     return null;
 }
 
@@ -103,10 +154,11 @@ function looksLikeCommandAttempt(caption, command) {
 }
 
 /**
+ * @typedef {{ kind: string, video?: any, document?: any, query?: string }} Command
  * @typedef {{ action: 'ignore' }
- *   | { action: 'before-start', command: { kind: string, video: any } }
- *   | { action: 'skip', command: { kind: string, video: any }, ageSeconds: number }
- *   | { action: 'process', command: { kind: 'sticker' | 'test', video: any } }} Classification
+ *   | { action: 'before-start', command: Command }
+ *   | { action: 'skip', command: Command, ageSeconds: number }
+ *   | { action: 'process', command: Command }} Classification
  */
 
 /**
@@ -166,6 +218,39 @@ async function tellChat(reply, connection, message, text) {
     }
 }
 
+/** How long a timed-out pack gets to stop after the video it is working on. */
+const CANCEL_GRACE_MS = 30_000;
+
+/**
+ * Runs `task` with a time limit. On timeout the task gets an abort signal and a short grace period to
+ * stop, so a pack does not keep sending stickers (and a finished outbox job does not delete its files
+ * under a running one) after the caller has already reported the failure.
+ *
+ * @template T
+ * @param {(signal: AbortSignal) => Promise<T>} task
+ * @param {number} timeoutMs
+ * @param {string} label
+ * @param {number} [graceMs] Wait this long for the task to stop after a timeout; `0` to not wait.
+ * @returns {Promise<T>}
+ */
+async function runWithDeadline(task, timeoutMs, label, graceMs = 0) {
+    const controller = new AbortController();
+    const running = Promise.resolve().then(() => task(controller.signal));
+    try {
+        return await withTimeout(running, timeoutMs, label);
+    } catch (error) {
+        if (error instanceof StepTimeoutError) {
+            controller.abort();
+            if (graceMs > 0) {
+                let timer;
+                await Promise.race([running.catch(() => {}), new Promise((resolve) => { timer = setTimeout(resolve, graceMs); })]);
+                clearTimeout(timer);
+            }
+        }
+        throw error;
+    }
+}
+
 /**
  * Runs one command handler with a time limit and turns any failure into a log
  * line and, when allowed, a reply. Never throws.
@@ -174,16 +259,17 @@ async function tellChat(reply, connection, message, text) {
  * @param {any} context.connection
  * @param {ReturnType<typeof import('./config').loadConfig>} context.config
  * @param {(connection: any, chat: string, text: string, quoted?: any) => Promise<any>} [context.reply]
- * @param {(context: any, message: any, video: any) => Promise<void>} handler
+ * @param {(context: any, message: any, media: any) => Promise<void>} handler
  * @param {any} message
- * @param {{ kind: string, video: any }} command
+ * @param {Command} command
  * @returns {Promise<'done' | 'rejected' | 'failed'>}
  */
 async function runJob({ connection, config, reply = sendText }, handler, message, command) {
     const id = message.key.id;
     try {
-        await withTimeout(Promise.resolve().then(() => handler({ connection, config }, message, command.video)),
-            config.jobTimeoutMs, `${command.kind} job ${id}`);
+        const isPack = command.kind === 'pack' || command.kind === 'library';
+        await runWithDeadline((signal) => handler({ connection, config, signal }, message, command.video || command.document || command),
+            isPack ? config.packJobTimeoutMs : config.jobTimeoutMs, `${command.kind} job ${id}`, isPack ? CANCEL_GRACE_MS : 0);
         return 'done';
     } catch (error) {
         if (error instanceof UserError) {
@@ -204,12 +290,12 @@ async function runJob({ connection, config, reply = sendText }, handler, message
  * @param {ReturnType<typeof import('./config').loadConfig>} config
  * @param {object} [dependencies] Injectable for tests.
  * @param {typeof createConnection} [dependencies.connectionFactory]
- * @param {{ sticker: Function, test: Function }} [dependencies.handlers]
+ * @param {{ sticker: Function, test: Function, pack?: Function, library?: Function, outbox?: Function }} [dependencies.handlers]
  * @param {typeof sendText} [dependencies.reply]
  */
 function createBot(config, {
     connectionFactory = createConnection,
-    handlers = { sticker: handleStickerCommand, test: handleTestCommand },
+    handlers = { sticker: handleStickerCommand, test: handleTestCommand, pack: handlePackCommand, library: handleLibraryCommand, outbox: handleOutboxJob },
     reply = sendText
 } = {}) {
     const queue = createQueue(config.maxParallelJobs, {
@@ -235,6 +321,20 @@ function createBot(config, {
     }
 
     /**
+     * Logs a `!a <name>` text that was ignored because it did not come from the account running the bot,
+     * so a pack request that does nothing is explained in the log.
+     *
+     * @param {any} message
+     */
+    function logIgnoredText(message) {
+        if (message.key.fromMe || config.packsAnyone) return;
+        const [word] = textOf(message.message).trim().split(/\s+/);
+        if (!word || word.toLowerCase() !== config.command) return;
+        log('SKIP', `${config.command} text ignored | chat=${message.key.remoteJid} | from=${message.key.participant || message.key.remoteJid} | ` +
+            'pack requests are accepted only from the account running the bot (PACKS_ANYONE=1 allows everyone)');
+    }
+
+    /**
      * Handles one incoming message. Errors stay inside this message.
      *
      * @param {any} message
@@ -253,6 +353,7 @@ function createBot(config, {
         const result = classifyMessage(message, config, delivery);
         if (result.action === 'ignore') {
             logIgnoredVideo(message, delivery);
+            logIgnoredText(message);
             return;
         }
         if (!seen.add(message.key.id)) return;
@@ -274,13 +375,43 @@ function createBot(config, {
         }
 
         const { command } = result;
-        const { video } = command;
-        log('IN', `${command.kind} command | chat=${message.key.remoteJid} | from=${sender} | ` +
-            `video=${video.seconds ?? '?'}s ${formatKb(Number(video.fileLength || 0))} ${video.width ?? '?'}x${video.height ?? '?'}`);
+        const { video, document } = command;
+        log('IN', `${command.kind} command | chat=${message.key.remoteJid} | from=${sender} | ` + (command.kind === 'library'
+            ? `pack="${command.query || '(list)'}"`
+            : document
+            ? `zip=${document.fileName || '?'} ${formatKb(Number(document.fileLength || 0))}`
+            : `video=${video.seconds ?? '?'}s ${formatKb(Number(video.fileLength || 0))} ${video.width ?? '?'}x${video.height ?? '?'}`));
 
-        const handler = command.kind === 'test' ? handlers.test : handlers.sticker;
+        const handler = { test: handlers.test, pack: handlers.pack, library: handlers.library }[command.kind] || handlers.sticker;
         jobs.push(queue.run(() => runJob({ connection, config, reply }, handler, message, command)));
         if (jobs.length > 100) jobs.splice(0, jobs.length - 100);
+    }
+
+    /**
+     * Runs a job queued from the PC (`send` command) in the same queue as chat commands.
+     * Never rejects: a failure becomes the job's result.
+     *
+     * @param {{ id: string, dir: string, to: string, name: string | null, files: string[] }} job
+     * @returns {Promise<{ status: string, [key: string]: any }>}
+     */
+    function runOutboxJob(job) {
+        const run = queue.run(async () => {
+            try {
+                const result = await runWithDeadline((signal) => handlers.outbox({ connection, config, signal }, job),
+                    config.packJobTimeoutMs, `outbox job ${job.id}`, CANCEL_GRACE_MS);
+                return { status: result.failed.length ? 'partial' : 'done', ...result };
+            } catch (error) {
+                if (error instanceof UserError) {
+                    log('OUT', `rejected outbox job ${job.id}: ${error.message}`);
+                    return { status: 'failed', error: error.message };
+                }
+                log('ERR', `outbox job ${job.id} failed: ${describeError(error)}${error && error.stack ? `\n${error.stack}` : ''}`);
+                return { status: 'failed', error: userMessageFor(error) };
+            }
+        });
+        jobs.push(run.then(() => 'outbox'));
+        if (jobs.length > 100) jobs.splice(0, jobs.length - 100);
+        return run;
     }
 
     const connection = connectionFactory({
@@ -300,6 +431,7 @@ function createBot(config, {
     return {
         connection,
         queue,
+        runOutboxJob,
         start: () => connection.start(),
         stop: () => connection.stop(),
         /** Waits for every job started so far (used by tests and shutdown). */
@@ -317,13 +449,24 @@ async function startBot(config) {
     log('CONFIG', `command ${config.command} | max ${config.maxSeconds}s | max frames ${config.maxFrames} | ` +
         `audio ${config.audioKbps} kbps | lead ${config.audioLeadMs}ms | ${config.catchUpOnStart ? 'catches up on start' : 'new commands only on start'} | ` +
         `missed during reconnections up to ${formatAge(config.maxMessageAgeSeconds)} | ` +
-        `job limit ${config.jobTimeoutMs / 1000}s | save files ${config.saveOutputs ? `yes (${config.outputsDir})` : 'no'} | ` +
+        `packs folder ${config.packsDir} (${listPacks(config.packsDir).length} zip) | job limit ${config.jobTimeoutMs / 1000}s | save files ${config.saveOutputs ? `yes (${config.outputsDir})` : 'no'} | ` +
         `debug ${config.debug ? 'yes' : 'no'}`);
     if (config.debug) log('CONFIG', `debug: ${config.testCommand} sends audio test variants; incoming sound stickers are analysed.`);
     await bot.start();
+    if (config.outbox) {
+        const outbox = createOutbox({
+            dir: config.outboxDir,
+            pollMs: config.outboxPollMs,
+            onJob: bot.runOutboxJob,
+            canTake: () => bot.connection.isOpen && bot.queue.active + bot.queue.pending < config.maxParallelJobs
+        });
+        outbox.start();
+        const stop = bot.stop;
+        bot.stop = () => { outbox.stop(); stop(); };
+    }
     return bot;
 }
 
 module.exports = {
-    startBot, createBot, runJob, classifyMessage, looksLikeCommandAttempt, messageAgeSeconds, parseCommand, createSeenSet, videoOf
+    startBot, createBot, runJob, classifyMessage, looksLikeCommandAttempt, messageAgeSeconds, parseCommand, createSeenSet, videoOf, documentOf, textOf, runWithDeadline
 };

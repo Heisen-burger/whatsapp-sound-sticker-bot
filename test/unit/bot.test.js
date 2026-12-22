@@ -35,7 +35,7 @@ test.beforeEach(() => {
 test.afterEach(() => test.mock.restoreAll());
 
 /** Builds a bot over a fake connection and records replies and handler calls. */
-function makeBot({ config = {}, sticker } = {}) {
+function makeBot({ config = {}, sticker, pack, outbox } = {}) {
     let onMessages;
     const replies = [];
     const handled = [];
@@ -44,7 +44,9 @@ function makeBot({ config = {}, sticker } = {}) {
         connectionFactory: (options) => { onMessages = options.onMessages; return connection; },
         handlers: {
             sticker: sticker || (async (context, message) => { handled.push(message.key.id); }),
-            test: async () => {}
+            test: async () => {},
+            pack: pack || (async (context, message, document) => { handled.push(`pack:${document.fileName}`); }),
+            outbox: outbox || (async () => ({ total: 1, sent: 1, failed: [] }))
         },
         reply: async (conn, chat, text) => { replies.push(text); }
     });
@@ -316,4 +318,84 @@ test('malformed messages are ignored without breaking the batch', async () => {
     await bot.settle();
     await sleep(5);
     assert.deepEqual(handled, [good.key.id]);
+});
+
+const zipMessage = ({ caption = '!a', fileName = 'clips.zip', mimetype = 'application/zip', wrapped = false } = {}) => {
+    const document = { caption, fileName, mimetype, fileLength: 1000 };
+    return {
+        key: { id: `ID${++nextId}`, remoteJid: 'chat@s.whatsapp.net', fromMe: false },
+        messageTimestamp: nowSeconds() - 1,
+        message: wrapped ? { documentWithCaptionMessage: { message: { documentMessage: document } } } : { documentMessage: document }
+    };
+};
+
+test('parseCommand turns a zip with the command caption into a pack command', () => {
+    for (const wrapped of [false, true]) {
+        const command = parseCommand(zipMessage({ caption: '!A My pack', wrapped }), baseConfig);
+        assert.equal(command.kind, 'pack');
+        assert.equal(command.document.fileName, 'clips.zip');
+    }
+});
+
+test('parseCommand ignores a zip without the command and documents that are not zips', () => {
+    assert.equal(parseCommand(zipMessage({ caption: 'look at this' }), baseConfig), null);
+    assert.equal(parseCommand(zipMessage({ caption: '' }), baseConfig), null);
+    assert.equal(parseCommand(zipMessage({ fileName: 'a.pdf', mimetype: 'application/pdf' }), baseConfig), null);
+});
+
+test('a pack command reaches the pack handler with the document', async () => {
+    const { bot, deliver, handled } = makeBot();
+    deliver(zipMessage({ fileName: 'cats.zip' }));
+    await bot.settle();
+    assert.deepEqual(handled, ['pack:cats.zip']);
+});
+
+test('a pack job gets the longer pack timeout, a video job keeps the normal one', async () => {
+    const slow = async () => { await sleep(150); };
+    const { bot, deliver, replies } = makeBot({ config: { jobTimeoutMs: 50, packJobTimeoutMs: 1000 }, sticker: slow, pack: slow });
+    deliver(zipMessage());
+    deliver(videoMessage());
+    await bot.settle();
+    assert.equal(replies.length, 1, 'only the video job times out');
+});
+
+test('runOutboxJob returns the pack result, and turns failures into a failed result', async () => {
+    const ok = makeBot({ outbox: async () => ({ total: 2, sent: 1, failed: [{ name: 'b.mp4', reason: 'x' }] }) });
+    assert.equal((await ok.bot.runOutboxJob({ id: '1' })).status, 'partial');
+
+    const rejected = makeBot({ outbox: async () => { throw new UserError('393 is not on WhatsApp.'); } });
+    assert.deepEqual(await rejected.bot.runOutboxJob({ id: '2' }), { status: 'failed', error: '393 is not on WhatsApp.' });
+
+    const broken = makeBot({ outbox: async () => { throw new Error('internal detail'); } });
+    const result = await broken.bot.runOutboxJob({ id: '3' });
+    assert.equal(result.status, 'failed');
+    assert.ok(!result.error.includes('internal detail'));
+});
+
+test('runWithDeadline aborts the task on timeout and waits for it to stop', async () => {
+    const { runWithDeadline } = require('../../src/bot');
+    let stoppedAt = null;
+    const started = Date.now();
+    await assert.rejects(runWithDeadline(async (signal) => {
+        while (!signal.aborted) await sleep(10);
+        await sleep(40);
+        stoppedAt = Date.now();
+    }, 60, 'slow job', 2000), /slow job/);
+    assert.ok(stoppedAt !== null, 'the task finished before the rejection reached the caller');
+    assert.ok(Date.now() - started < 1000);
+});
+
+test('runWithDeadline does not wait past the grace period for a task that ignores the signal', async () => {
+    const { runWithDeadline } = require('../../src/bot');
+    const started = Date.now();
+    await assert.rejects(runWithDeadline(() => new Promise(() => {}), 30, 'hung', 100), /hung/);
+    assert.ok(Date.now() - started < 1000);
+});
+
+test('a pack request from another account is ignored with a log line that says why', async () => {
+    const { bot, deliver, handled } = makeBot({ config: { packsAnyone: false } });
+    deliver({ key: { id: 'X1', remoteJid: 'chat@s.whatsapp.net', fromMe: false }, messageTimestamp: nowSeconds(), message: { conversation: '!a cats' } });
+    await bot.settle();
+    assert.deepEqual(handled, []);
+    assert.ok(logs.some((line) => line.includes('pack requests are accepted only from the account running the bot')), logs.join('\n'));
 });

@@ -56,21 +56,28 @@ function clipDuration(probedDuration, declaredSeconds, maxSeconds) {
 }
 
 /**
- * Downloads the video of `message` into `file`, probes it and rejects videos
- * without sound.
+ * Downloads the media of `message` into memory.
  *
  * @param {JobContext['connection']} connection
  * @param {any} message
- * @param {string} file
+ * @param {{ retries: number, timeoutMs: number }} [step] Retries and time limit per attempt.
+ * @returns {Promise<Buffer>}
  */
-async function downloadAndProbe(connection, message, file) {
+async function downloadBuffer(connection, message, step = DOWNLOAD_STEP) {
     const data = await runStep('download video', async () => {
         const sock = await connection.waitForOpen(CONNECTION_WAIT_MS);
         return downloadMediaMessage(message, 'buffer', {},
             { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
-    }, DOWNLOAD_STEP);
-    fs.writeFileSync(file, /** @type {Buffer} */ (data));
+    }, step);
+    return /** @type {Buffer} */ (data);
+}
 
+/**
+ * Probes a video file and rejects videos without sound.
+ *
+ * @param {string} file
+ */
+async function probeInput(file) {
     let info;
     try {
         info = await runStep('probe video', () => probeVideo(file));
@@ -80,6 +87,19 @@ async function downloadAndProbe(connection, message, file) {
     log('VIDEO', `${describeVideo(info)} | duration=${info.duration ? `${info.duration.toFixed(2)}s` : '?'}`);
     if (!info.hasAudio) throw new UserError('That video has no audio, so it cannot become a sticker with sound.');
     return info;
+}
+
+/**
+ * Downloads the video of `message` into `file`, probes it and rejects videos
+ * without sound.
+ *
+ * @param {JobContext['connection']} connection
+ * @param {any} message
+ * @param {string} file
+ */
+async function downloadAndProbe(connection, message, file) {
+    fs.writeFileSync(file, await downloadBuffer(connection, message));
+    return probeInput(file);
 }
 
 /**
@@ -106,6 +126,33 @@ async function syncAudioToAnimation(video, webp, ogg, requestedDuration, config)
 }
 
 /**
+ * Turns a video file into the sticker (`webp`) and its audio (`ogg`), checked and
+ * ready to send. Shared by the single video command, zip packs and the outbox.
+ *
+ * @param {JobContext['config']} config
+ * @param {object} files
+ * @param {string} files.video Input video.
+ * @param {string} files.webp Output sticker.
+ * @param {string} files.ogg Output audio.
+ * @param {number} [files.declaredSeconds] Duration announced by the sender's app.
+ * @param {Awaited<ReturnType<typeof probeInput>>} [files.info] Probe result when the caller already has it.
+ */
+async function makeSoundSticker(config, { video, webp, ogg, declaredSeconds, info }) {
+    const probed = info || await probeInput(video);
+    const duration = clipDuration(probed.duration, declaredSeconds, config.maxSeconds);
+    const convertStartedAt = Date.now();
+    const [sticker] = await runStep('convert (ffmpeg)', () => Promise.all([
+        convertToSticker(video, webp, duration, { maxBytes: config.maxStickerBytes, maxFrames: config.maxFrames }),
+        extractAudio(video, ogg, duration, { kbps: config.audioKbps, leadMs: config.audioLeadMs })
+    ]));
+    const convertMs = Date.now() - convertStartedAt;
+
+    const finalDuration = await syncAudioToAnimation(video, webp, ogg, duration, config);
+    await validateOutputs(webp, ogg, finalDuration, config.maxStickerBytes);
+    return { info: probed, duration, finalDuration, sticker, convertMs };
+}
+
+/**
  * Main command: video -> sticker with sound, sent as a reply to the request.
  *
  * @param {JobContext} context
@@ -122,16 +169,8 @@ async function handleStickerCommand({ connection, config }, message, videoMessag
 
     try {
         const info = await downloadAndProbe(connection, message, video);
-        const duration = clipDuration(info.duration, videoMessage.seconds, config.maxSeconds);
-        const convertStartedAt = Date.now();
-        const [sticker] = await runStep('convert (ffmpeg)', () => Promise.all([
-            convertToSticker(video, webp, duration, { maxBytes: config.maxStickerBytes, maxFrames: config.maxFrames }),
-            extractAudio(video, ogg, duration, { kbps: config.audioKbps, leadMs: config.audioLeadMs })
-        ]));
-        const convertMs = Date.now() - convertStartedAt;
-
-        const finalDuration = await syncAudioToAnimation(video, webp, ogg, duration, config);
-        await validateOutputs(webp, ogg, finalDuration, config.maxStickerBytes);
+        const { duration, finalDuration, sticker, convertMs } = await makeSoundSticker(config,
+            { video, webp, ogg, declaredSeconds: videoMessage.seconds, info });
 
         const sendStartedAt = Date.now();
         const uploaded = await sendSoundSticker(connection, chat, {
@@ -191,4 +230,6 @@ async function handleTestCommand({ connection, config }, message, videoMessage) 
     }
 }
 
-module.exports = { TEST_VARIANTS, clipDuration, handleStickerCommand, handleTestCommand };
+module.exports = {
+    TEST_VARIANTS, clipDuration, downloadBuffer, makeSoundSticker, handleStickerCommand, handleTestCommand
+};

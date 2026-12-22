@@ -8,6 +8,8 @@ auth_info*/
 
 # Media produced or received while running the bot
 outputs/
+outbox/
+packs/
 salidas/
 temp_*
 *.mp4
