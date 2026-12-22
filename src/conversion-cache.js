@@ -42,7 +42,8 @@ function createConversionCache({ dir, maxBytes, settings }) {
 
     /** Writes through a temporary name so a crash never leaves a half-written entry. */
     function put(target, source) {
-        const tmp = `${target}.${process.pid}.tmp`;
+        // Unique per write: two identical videos of a pack can be stored at the same time.
+        const tmp = `${target}.${crypto.randomBytes(4).toString('hex')}.tmp`;
         if (Buffer.isBuffer(source)) fs.writeFileSync(tmp, source); else fs.copyFileSync(source, tmp);
         fs.renameSync(tmp, target);
     }

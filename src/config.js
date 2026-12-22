@@ -72,6 +72,7 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
     return Object.freeze({
         command: (env.COMMAND || '!a').trim().toLowerCase(),
         testCommand: (env.TEST_COMMAND || '!t').trim().toLowerCase(),
+        listCommand: (env.LIST_COMMAND || '!list-packs').trim().toLowerCase(),
 
         maxSeconds: parseNumber(env.MAX_SECONDS, 25, { min: 1, max: 60 }),
         maxFrames: parseNumber(env.MAX_FRAMES, 250, { min: 30, max: 1000 }),
@@ -81,6 +82,9 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
         maxZipUncompressedBytes: parseNumber(env.MAX_ZIP_UNCOMPRESSED_MB, 300, { min: 10, max: 2000 }) * MB,
         maxPackStickers: parseNumber(env.MAX_PACK_STICKERS, 30, { min: 1, max: 200 }),
         packSendDelayMs: parseNumber(env.PACK_SEND_DELAY_MS, 1500, { min: 0, max: 30_000 }),
+        packParallel: parseNumber(env.PACK_PARALLEL, 3, { min: 1, max: 8 }),
+        maxPacksPerRequest: parseNumber(env.MAX_PACKS_PER_REQUEST, 5, { min: 1, max: 30 }),
+        packGapMs: parseNumber(env.PACK_GAP_SECONDS, 30, { min: 0, max: 600 }) * 1000,
         packJobTimeoutMs: parseNumber(env.PACK_JOB_TIMEOUT_SECONDS, 1800, { min: 60 }) * 1000,
 
         packFormat: ['stickers', 'native', 'both'].includes(String(env.PACK_FORMAT || '').trim().toLowerCase())

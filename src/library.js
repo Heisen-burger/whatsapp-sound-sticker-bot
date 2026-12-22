@@ -4,7 +4,8 @@
  * Pack library: zips kept in a folder on the bot's computer and sent on request.
  *
  * Drop `cats.zip` into the packs folder, open any chat on WhatsApp and write
- * `!a cats`. The bot sends the pack to that chat. Because the chat is the
+ * `!a cats`, or `!list-packs` and then `!a 1,3` with the numbers of the list.
+ * The bot sends the packs to that chat, one after the other. Because the chat is the
  * recipient, sending a pack to someone needs no phone number.
  *
  * The name written in the chat is only compared with the names of the files
@@ -67,9 +68,39 @@ function findPack(dir, query) {
     return prefixed.length === 1 ? prefixed[0] : null;
 }
 
+/** Chats that are receiving packs: one request per chat at a time. */
+const busyChats = new Set();
+
+/**
+ * Pack numbers of a request such as `1,3 5-7`, in the order written, without repeats.
+ *
+ * @param {string} query
+ * @returns {number[] | null} `null` when the text is not a list of numbers.
+ */
+function parsePackNumbers(query) {
+    const text = String(query || '').trim();
+    if (!/^\d{1,3}(\s*-\s*\d{1,3})?(\s*[,;\s]\s*\d{1,3}(\s*-\s*\d{1,3})?)*[,;]?$/.test(text)) return null;
+    const numbers = [];
+    for (const [, from, to] of text.matchAll(/(\d+)(?:\s*-\s*(\d+))?/g)) {
+        const first = Number(from);
+        const last = to ? Number(to) : first;
+        for (let n = first; n <= Math.min(last, first + 100); n++) if (!numbers.includes(n)) numbers.push(n);
+    }
+    return numbers;
+}
+
+/** Numbered list of the packs, one per line. */
+const numbered = (packs) => packs.map((pack, index) => `${index + 1}. ${pack.name}`).join('\n');
+
+/** @param {number} ms @param {AbortSignal} [signal] */
+const pause = (ms, signal) => new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (signal) signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+});
+
 /**
  * Library command: `!a <pack name>` as plain text sends that pack to the chat,
- * `!a list` lists the packs.
+ * `!a 1,3` sends the packs with those numbers, `!list-packs` (or `!a list`) lists them.
  *
  * @param {{ connection: any, config: ReturnType<typeof import('./config').loadConfig> }} context
  * @param {any} message Incoming `WAMessage`.
@@ -78,22 +109,62 @@ function findPack(dir, query) {
 async function handleLibraryCommand({ connection, config, signal }, message, request) {
     const chat = message.key.remoteJid;
     const packs = listPacks(config.packsDir);
-    const names = packs.map((pack) => pack.name).join(', ');
+    const none = 'There are no packs yet. Put zips of videos in the packs folder of the bot.';
 
     if (!request.query || LIST_WORDS.includes(normalize(request.query))) {
         await sendText(connection, chat, packs.length
-            ? `Packs: ${names}.\nSend ${config.command} <name> to get one.`
-            : 'There are no packs yet. Put zips of videos in the packs folder of the bot.');
+            ? `Packs:\n${numbered(packs)}\n\nSend ${config.command} 1,2 (or a range such as 1-3) or ${config.command} <name>.`
+            : none);
         return;
     }
+    if (!packs.length) throw new UserError(none);
 
-    const pack = findPack(config.packsDir, request.query);
-    if (!pack) {
-        throw new UserError(packs.length
-            ? `I have no pack called "${cleanPackName(request.query, '?')}". Available: ${names}.`
-            : 'There are no packs yet. Put zips of videos in the packs folder of the bot.');
+    // A file name wins over a number, so a pack called "2024" stays reachable.
+    const numbers = packs.some((pack) => pack.key === normalize(request.query)) ? null : parsePackNumbers(request.query);
+    let wanted;
+    if (numbers) {
+        const unknown = numbers.filter((n) => n < 1 || n > packs.length);
+        if (unknown.length || !numbers.length) {
+            throw new UserError(`There is no pack number ${unknown.join(', ') || request.query}. Packs:\n${numbered(packs)}`);
+        }
+        if (numbers.length > config.maxPacksPerRequest) {
+            throw new UserError(`Ask for at most ${config.maxPacksPerRequest} packs at a time.`);
+        }
+        wanted = numbers.map((n) => packs[n - 1]);
+    } else {
+        const pack = findPack(config.packsDir, request.query);
+        if (!pack) throw new UserError(`I have no pack called "${cleanPackName(request.query, '?')}". Packs:\n${numbered(packs)}`);
+        wanted = [pack];
     }
 
+    if (busyChats.has(chat)) throw new UserError('I am still sending packs to this chat. Ask again when they are done.');
+    busyChats.add(chat);
+    try {
+        for (const [index, pack] of wanted.entries()) {
+            if (signal && signal.aborted) return;
+            // Space the packs out: a burst of stickers gets numbers blocked.
+            if (index > 0) await pause(config.packGapMs, signal);
+            if (signal && signal.aborted) return;
+            try {
+                await sendLibraryPack({ connection, config, signal }, chat, pack);
+            } catch (error) {
+                if (wanted.length === 1 || !(error instanceof UserError)) throw error;
+                await sendText(connection, chat, error.message);
+            }
+        }
+    } finally {
+        busyChats.delete(chat);
+    }
+}
+
+/**
+ * Sends one pack of the folder to `chat`.
+ *
+ * @param {{ connection: any, config: ReturnType<typeof import('./config').loadConfig>, signal?: AbortSignal }} context
+ * @param {string} chat
+ * @param {{ name: string, file: string }} pack
+ */
+async function sendLibraryPack({ connection, config, signal }, chat, pack) {
     if (fs.statSync(pack.file).size > config.maxZipBytes) {
         throw new UserError(`The pack "${pack.name}" is too big (limit ${Math.round(config.maxZipBytes / 1048576)} MB).`);
     }
@@ -109,4 +180,4 @@ async function handleLibraryCommand({ connection, config, signal }, message, req
         { name: cleanPackName(pack.name, 'Sticker pack'), notes, cache: cacheFor(config) });
 }
 
-module.exports = { listPacks, findPack, handleLibraryCommand };
+module.exports = { listPacks, findPack, parsePackNumbers, handleLibraryCommand };

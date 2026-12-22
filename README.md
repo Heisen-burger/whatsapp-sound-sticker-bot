@@ -375,6 +375,8 @@ Then, in **any** WhatsApp chat, write:
 
 The bot sends that pack to the chat, so the person you are talking to receives it. No phone number to type.
 
+- `!list-packs` (or `!a list`) shows the packs with a number. `!a 2`, `!a 1,3,4` or `!a 2-5` sends those packs
+  in that order, waiting `PACK_GAP_SECONDS` between one and the next. A chat gets one request at a time.
 - `!a list` shows the packs. The name ignores case, `.zip` is optional, and a start is enough when only
   one pack begins with it (`!a fun`).
 - Anyone who writes to the bot can ask for a pack, so every zip in the folder is available to them. Set
@@ -433,6 +435,7 @@ Settings are environment variables. The easiest way is a `.env` file next to the
 | `MAX_ZIP_MB` | `50` | Largest zip accepted from a chat. |
 | `MAX_ZIP_UNCOMPRESSED_MB` | `300` | Largest total size of the videos inside a zip, checked before unzipping. |
 | `MAX_PACK_STICKERS` | `30` | Videos used per pack; extra ones are left out and reported. |
+| `PACK_PARALLEL` | `3` | Videos of a pack converted at the same time (1–8). Stickers are still sent in order. More is faster and uses more CPU and memory. |
 | `PACK_SEND_DELAY_MS` | `1500` | Pause between the stickers of a pack. |
 | `PACK_JOB_TIMEOUT_SECONDS` | `1800` | Time limit of a whole pack (single videos use `JOB_TIMEOUT_SECONDS`). |
 | `PACK_FORMAT` | `stickers` | What a pack becomes: `stickers` (one sound sticker per video), `native` (one WhatsApp sticker pack, **experimental**, with the sound of each sticker) or `both`. See [Native sticker packs](#native-sticker-packs-experimental). |
@@ -441,6 +444,9 @@ Settings are environment variables. The easiest way is a `.env` file next to the
 | `CONVERSION_CACHE` | `1` | Keeps the converted sticker and audio of videos in the packs folder and in `send` jobs, so the same video is not converted twice. Packs received in a chat are never cached. |
 | `CACHE_DIR` | `cache` | Where converted videos are kept. |
 | `CACHE_MAX_MB` | `500` | Size limit of the cache; the oldest files go first. |
+| `LIST_COMMAND` | `!list-packs` | Text that lists the packs with their numbers. |
+| `MAX_PACKS_PER_REQUEST` | `5` | Packs one `!a 1,2,3` request may ask for. |
+| `PACK_GAP_SECONDS` | `30` | Pause between the packs of one request. |
 | `PACKS_DIR` | `packs` | Folder with the zips that `!a <name>` sends. |
 | `PACKS_ANYONE` | `1` | `0` accepts `!a <name>` only from the account running the bot; by default anyone who writes to the bot can request a pack. |
 | `OUTBOX` | `1` | `0` turns off the folder watcher used by `send`. |

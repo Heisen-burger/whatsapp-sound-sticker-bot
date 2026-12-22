@@ -169,3 +169,54 @@ test('a native pack with sound is cut at 32 stickers, the 65 files a pack zip ho
     assert.equal(result.sent, 32);
     assert.match(h.texts.at(-1), /at most 32 stickers; 3 are not in it/);
 });
+
+test('videos are converted several at a time and still sent in order', async () => {
+    let active = 0;
+    let most = 0;
+    const order = [];
+    const steps = {
+        makeSticker: async (cfg, { video, webp, ogg }) => {
+            most = Math.max(most, ++active);
+            const name = fs.readFileSync(video, 'utf8');
+            // the first videos take the longest
+            await new Promise((resolve) => setTimeout(resolve, 60 - Number(name) * 8));
+            active--;
+            if (name === '2') throw new UserError('bad video');
+            fs.writeFileSync(webp, name);
+            fs.writeFileSync(ogg, name);
+            return { finalDuration: 1 };
+        },
+        sendSticker: async (connection, chat, { webpPath }) => { order.push(fs.readFileSync(webpPath, 'utf8')); },
+        sendMessage: async () => {}
+    };
+    const items = ['0', '1', '2', '3', '4'].map((n) => ({ name: `${n}.mp4`, data: Buffer.from(n) }));
+    const result = await sendStickerPack({ connection: {}, config: { ...config, packParallel: 3 } }, 'chat', items, { name: 'P' }, steps);
+    assert.equal(most, 3);
+    assert.deepEqual(order, ['0', '1', '3', '4']);
+    assert.equal(result.sent, 4);
+    assert.deepEqual(result.failed, [{ name: '2.mp4', reason: 'bad video' }]);
+});
+
+test('a timed-out pack waits for running conversions before deleting its folder, and starts no more', async () => {
+    const controller = new AbortController();
+    let started = 0;
+    let finished = 0;
+    const steps = {
+        makeSticker: async (cfg, { webp, ogg }) => {
+            started++;
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            fs.writeFileSync(webp, 'w');
+            fs.writeFileSync(ogg, 'o');
+            finished++;
+            controller.abort();
+            return { finalDuration: 1 };
+        },
+        sendSticker: async () => {},
+        sendMessage: async () => {}
+    };
+    const items = Array.from({ length: 6 }, (_, i) => ({ name: `${i}.mp4`, data: Buffer.from(`${i}`) }));
+    const result = await sendStickerPack({ connection: {}, config: { ...config, packParallel: 2 }, signal: controller.signal }, 'chat', items, { name: 'P' }, steps);
+    assert.equal(result.sent, 0);
+    assert.equal(started, finished);
+    assert.ok(started <= 2, `started ${started}`);
+});

@@ -48,9 +48,9 @@ test('a list request and an unknown name both answer with the available packs', 
     };
     const config = { packsDir: dir, command: '!a', maxZipBytes: 1e6, maxPackStickers: 30, maxZipUncompressedBytes: 1e7 };
     await handleLibraryCommand({ connection: sentConnection, config }, chatMessage, { query: 'lista' });
-    assert.match(texts[0], /Packs: dog-days, dogs, Funny Cats\./);
+    assert.match(texts[0], /1\. dog-days\n2\. dogs\n3\. Funny Cats/);
     await assert.rejects(handleLibraryCommand({ connection: sentConnection, config }, chatMessage, { query: 'nope' }),
-        /no pack called "nope"\. Available: dog-days, dogs, Funny Cats/);
+        /no pack called "nope"\. Packs:\n1\. dog-days/);
 });
 
 test('a pack without videos is refused', async () => {
@@ -70,4 +70,49 @@ test('parseCommand accepts "!a <name>" typed by the account owner, and by others
     assert.equal(parseCommand(textMessage('hello !a', true), config), null);
     const extended = { key: { id: 'T2', fromMe: true }, message: { extendedTextMessage: { text: '!a dogs' } } };
     assert.equal(parseCommand(extended, config).query, 'dogs');
+});
+
+test('parsePackNumbers reads lists and ranges in order, and rejects names', () => {
+    const { parsePackNumbers } = require('../../src/library');
+    assert.deepEqual(parsePackNumbers('1,2,3'), [1, 2, 3]);
+    assert.deepEqual(parsePackNumbers('3 1, 2,'), [3, 1, 2]);
+    assert.deepEqual(parsePackNumbers('2-4,3,1'), [2, 3, 4, 1]);
+    for (const name of ['bonji4', 'dogs', '', '1a', '1--2', 'a,1']) assert.equal(parsePackNumbers(name), null, name);
+});
+
+const baseConfig = (extra) => ({
+    packsDir: dir, command: '!a', maxZipBytes: 1e6, maxPackStickers: 30, maxZipUncompressedBytes: 1e7,
+    maxPacksPerRequest: 2, packGapMs: 0, ...extra
+});
+const recorder = () => {
+    const texts = [];
+    return {
+        texts,
+        connection: {
+            waitForOpen: async () => ({ sendMessage: async (chat, { text }) => { texts.push(text); return { key: { id: '1' } }; } }),
+            rememberSent: () => {}
+        }
+    };
+};
+
+test('the list is numbered, and numbers out of range or too many are refused', async () => {
+    const r = recorder();
+    await handleLibraryCommand({ connection: r.connection, config: baseConfig() }, chatMessage, { query: 'list' });
+    assert.match(r.texts[0], /1\. dog-days\n2\. dogs\n3\. Funny Cats/);
+    await assert.rejects(handleLibraryCommand({ connection: r.connection, config: baseConfig() }, chatMessage, { query: '9' }), /no pack number 9/);
+    await assert.rejects(handleLibraryCommand({ connection: r.connection, config: baseConfig() }, chatMessage, { query: '1,2,3' }), /at most 2 packs/);
+});
+
+test('several packs are sent in the requested order; one that is broken does not stop the next', async () => {
+    fs.writeFileSync(path.join(dir, 'dogs.zip'), zipSync({ 'a.txt': new Uint8Array(3).fill(1) }));
+    fs.writeFileSync(path.join(dir, 'dog-days.zip'), zipSync({ 'a.txt': new Uint8Array(3).fill(1) }));
+    const r = recorder();
+    await handleLibraryCommand({ connection: r.connection, config: baseConfig() }, chatMessage, { query: '2,1' });
+    assert.match(r.texts[0], /"dogs" has no videos/);
+    assert.match(r.texts[1], /"dog-days" has no videos/);
+});
+
+test('!list-packs is a library request', () => {
+    const config = { command: '!a', testCommand: '!t', listCommand: '!list-packs', debug: false, packsAnyone: true };
+    assert.deepEqual(parseCommand(textMessage('!LIST-PACKS', false), config), { kind: 'library', query: 'list' });
 });

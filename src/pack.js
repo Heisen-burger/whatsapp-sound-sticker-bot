@@ -20,6 +20,7 @@ const path = require('node:path');
 const { log } = require('./logger');
 const { describeError } = require('./retry');
 const { createWorkDir } = require('./workdir');
+const { createQueue } = require('./queue');
 const { UserError } = require('./errors');
 const { downloadBuffer, makeSoundSticker } = require('./handlers');
 const { normalizeNumber } = require('./phone');
@@ -105,6 +106,9 @@ async function sendStickerPack({ connection, config, signal }, chat, items, { na
     let trayImages = null;
     const extraNotes = [];
     const work = createWorkDir(config);
+    /** Conversions still running must end before the work folder is deleted. */
+    const running = [];
+    let stopped = false;
     /** @type {PackResult} */
     const result = { total: items.length, sent: 0, failed: [] };
     try {
@@ -113,8 +117,10 @@ async function sendStickerPack({ connection, config, signal }, chat, items, { na
             ? `Sticker pack "${name}": making a pack of ${count}.`
             : `Sticker pack "${name}": making ${count}. They arrive one by one${wantsPack ? ', then the pack' : ''}.`, quoted);
 
-        for (const [index, item] of items.entries()) {
-            if (signal && signal.aborted) break;
+        // Videos are converted ahead, `packParallel` at a time; stickers are still sent in order.
+        const converters = createQueue(config.packParallel || 1);
+        const converted = items.map((item, index) => converters.run(async () => {
+            if (stopped || (signal && signal.aborted)) return null;
             const folder = path.join(work.dir, String(index + 1).padStart(3, '0'));
             fs.mkdirSync(folder, { recursive: true });
             const video = item.file || path.join(folder, 'input.mp4');
@@ -123,16 +129,30 @@ async function sendStickerPack({ connection, config, signal }, chat, items, { na
             const ensureVideo = () => {
                 if (!item.file && !fs.existsSync(video)) fs.writeFileSync(video, /** @type {Uint8Array} */ (item.data));
             };
+            const job = { folder, video, webp, ogg, ensureVideo, key: null, made: null, error: null };
             try {
-                const key = cache ? await cache.keyFor(item) : null;
-                let made = key ? cache.restore(key, { webp, ogg }) : null;
-                if (made) {
+                job.key = cache ? await cache.keyFor(item) : null;
+                job.made = job.key ? cache.restore(job.key, { webp, ogg }) : null;
+                if (job.made) {
                     log('CACHE', `${item.name}: converted before, reused`);
                 } else {
                     ensureVideo();
-                    made = await makeSticker(config, { video, webp, ogg });
-                    if (key) cache.store(key, { webp, ogg, finalDuration: made.finalDuration });
+                    job.made = await makeSticker(config, { video, webp, ogg });
+                    if (job.key) cache.store(job.key, { webp, ogg, finalDuration: job.made.finalDuration });
                 }
+            } catch (error) {
+                job.error = error;
+            }
+            return job;
+        }));
+        running.push(...converted);
+
+        for (const [index, item] of items.entries()) {
+            const job = await converted[index];
+            if (!job || (signal && signal.aborted)) break;
+            const { folder, video, webp, ogg, ensureVideo, key, made } = job;
+            try {
+                if (job.error) throw job.error;
                 if (wantsPack) {
                     packStickers.push({
                         name: item.name, webp: fs.readFileSync(webp), ogg: config.packNativeAudio === false ? undefined : fs.readFileSync(ogg)
@@ -207,6 +227,8 @@ async function sendStickerPack({ connection, config, signal }, chat, items, { na
         await sendMessage(connection, chat, lines.join('\n'));
         return result;
     } finally {
+        stopped = true;
+        await Promise.allSettled(running);
         work.cleanup();
     }
 }

@@ -27,7 +27,7 @@ const { createQueue } = require('./queue');
 const { UserError, userMessageFor } = require('./errors');
 const { handleStickerCommand, handleTestCommand } = require('./handlers');
 const { handlePackCommand, handleOutboxJob } = require('./pack');
-const { handleLibraryCommand, listPacks } = require('./library');
+const { handleLibraryCommand, listPacks, parsePackNumbers } = require('./library');
 const { createOutbox } = require('./outbox');
 const { isZipDocument } = require('./zip');
 const { analyzeIncomingSticker } = require('./whatsapp/inspect');
@@ -118,9 +118,9 @@ function parseCommand(message, config) {
     if (video || document) return null;
 
     const [word, ...rest] = textOf(message.message).trim().split(/\s+/);
-    if (word && word.toLowerCase() === config.command && (message.key?.fromMe || config.packsAnyone)) {
-        return { kind: 'library', query: rest.join(' ') };
-    }
+    const allowed = message.key?.fromMe || config.packsAnyone;
+    if (word && word.toLowerCase() === config.command && allowed) return { kind: 'library', query: rest.join(' ') };
+    if (word && word.toLowerCase() === config.listCommand && allowed) return { kind: 'library', query: 'list' };
     return null;
 }
 
@@ -252,6 +252,19 @@ async function runWithDeadline(task, timeoutMs, label, graceMs = 0) {
 }
 
 /**
+ * Time limit of a command. A request for several packs gets one pack limit for each, plus the pauses.
+ *
+ * @param {Command} command
+ * @param {ReturnType<typeof import('./config').loadConfig>} config
+ */
+function deadlineFor(command, config) {
+    if (command.kind === 'pack') return config.packJobTimeoutMs;
+    if (command.kind !== 'library') return config.jobTimeoutMs;
+    const packs = Math.min((parsePackNumbers(command.query) || [1]).length || 1, config.maxPacksPerRequest || 1);
+    return packs * config.packJobTimeoutMs + (packs - 1) * (config.packGapMs || 0);
+}
+
+/**
  * Runs one command handler with a time limit and turns any failure into a log
  * line and, when allowed, a reply. Never throws.
  *
@@ -269,7 +282,7 @@ async function runJob({ connection, config, reply = sendText }, handler, message
     try {
         const isPack = command.kind === 'pack' || command.kind === 'library';
         await runWithDeadline((signal) => handler({ connection, config, signal }, message, command.video || command.document || command),
-            isPack ? config.packJobTimeoutMs : config.jobTimeoutMs, `${command.kind} job ${id}`, isPack ? CANCEL_GRACE_MS : 0);
+            deadlineFor(command, config), `${command.kind} job ${id}`, isPack ? CANCEL_GRACE_MS : 0);
         return 'done';
     } catch (error) {
         if (error instanceof UserError) {

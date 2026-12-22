@@ -376,6 +376,8 @@ Después, en **cualquier** chat de WhatsApp, escribe:
 
 El bot envía ese paquete al chat, así que lo recibe la persona con quien hablas. No hay que escribir ningún número.
 
+- `!list-packs` (o `!a list`) muestra los paquetes numerados. `!a 2`, `!a 1,3,4` o `!a 2-5` envía esos paquetes
+  en ese orden, esperando `PACK_GAP_SECONDS` entre uno y otro. Cada chat admite una petición a la vez.
 - `!a list` muestra los paquetes. El nombre no distingue mayúsculas, `.zip` es opcional y basta el comienzo
   cuando un solo paquete empieza así (`!a gat`).
 - Cualquiera que le escriba al bot puede pedir un paquete, así que todos los zips de la carpeta están a su
@@ -433,6 +435,7 @@ La configuración se hace con variables de entorno. Lo más fácil es un archivo
 | `MAX_ZIP_MB` | `50` | Zip más grande aceptado desde un chat. |
 | `MAX_ZIP_UNCOMPRESSED_MB` | `300` | Tamaño total máximo de los videos dentro de un zip, comprobado antes de descomprimir. |
 | `MAX_PACK_STICKERS` | `30` | Videos usados por paquete; los sobrantes se omiten y se avisa. |
+| `PACK_PARALLEL` | `3` | Videos de un paquete convertidos a la vez (1–8). Los stickers se envían en orden. Más es más rápido y usa más CPU y memoria. |
 | `PACK_SEND_DELAY_MS` | `1500` | Pausa entre los stickers de un paquete. |
 | `PACK_JOB_TIMEOUT_SECONDS` | `1800` | Límite de tiempo de un paquete completo (los videos sueltos usan `JOB_TIMEOUT_SECONDS`). |
 | `PACK_FORMAT` | `stickers` | En qué se convierte un paquete: `stickers` (un sticker con sonido por video), `native` (un paquete de stickers de WhatsApp, **experimental**, con el sonido de cada sticker) o `both`. |
@@ -441,6 +444,9 @@ La configuración se hace con variables de entorno. Lo más fácil es un archivo
 | `CONVERSION_CACHE` | `1` | Guarda el sticker y el audio convertidos de los videos de la carpeta de paquetes y de los trabajos de `send`, para no convertir dos veces el mismo video. Los paquetes recibidos en un chat nunca se guardan. |
 | `CACHE_DIR` | `cache` | Dónde se guardan los videos convertidos. |
 | `CACHE_MAX_MB` | `500` | Límite de tamaño de la caché; se borran primero los archivos más antiguos. |
+| `LIST_COMMAND` | `!list-packs` | Texto que lista los paquetes con su número. |
+| `MAX_PACKS_PER_REQUEST` | `5` | Paquetes que puede pedir una sola petición `!a 1,2,3`. |
+| `PACK_GAP_SECONDS` | `30` | Pausa entre los paquetes de una petición. |
 | `PACKS_DIR` | `packs` | Carpeta con los zips que envía `!a <nombre>`. |
 | `PACKS_ANYONE` | `1` | `0` acepta `!a <nombre>` solo de la cuenta que ejecuta el bot; por defecto cualquiera que le escriba al bot puede pedir un paquete. |
 | `OUTBOX` | `1` | `0` desactiva la vigilancia de carpeta que usa `send`. |
