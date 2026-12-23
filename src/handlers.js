@@ -142,7 +142,7 @@ async function makeSoundSticker(config, { video, webp, ogg, declaredSeconds, inf
     const duration = clipDuration(probed.duration, declaredSeconds, config.maxSeconds);
     const convertStartedAt = Date.now();
     const [sticker] = await runStep('convert (ffmpeg)', () => Promise.all([
-        convertToSticker(video, webp, duration, { maxBytes: config.maxStickerBytes, maxFrames: config.maxFrames }),
+        convertToSticker(video, webp, duration, { maxBytes: config.maxStickerBytes, maxFrames: config.maxFrames, fps: config.stickerFps }),
         extractAudio(video, ogg, duration, { kbps: config.audioKbps, leadMs: config.audioLeadMs })
     ]));
     const convertMs = Date.now() - convertStartedAt;
@@ -184,7 +184,7 @@ async function handleStickerCommand({ connection, config }, message, videoMessag
         log('OUT', `sound sticker sent | chat=${chat} | ${duration.toFixed(1)}s ` +
             `(video ${info.duration ? `${info.duration.toFixed(1)}s` : '?'}, max ${config.maxSeconds}s) | ` +
             `webp=${formatKb(sticker.bytes)} ${sticker.fps}fps q${sticker.quality} (${sticker.strategy}, ` +
-            `${sticker.encodes} encode(s)${sticker.oversized ? ', OVER 500 KB' : ''}) | audio=${formatKb(fs.statSync(ogg).size)} | ` +
+            `${sticker.encodes} encode(s)${sticker.oversized ? `, OVER ${config.maxStickerBytes / 1024} KB` : ''}) | audio=${formatKb(fs.statSync(ogg).size)} | ` +
             `ffmpeg=${convertMs}ms send=${Date.now() - sendStartedAt}ms total=${Date.now() - startedAt}ms` +
             `${work.persistent ? ` | files in ${path.relative(process.cwd(), work.dir)}` : ''}`);
 
@@ -211,7 +211,7 @@ async function handleTestCommand({ connection, config }, message, videoMessage) 
     try {
         const info = await downloadAndProbe(connection, message, video);
         const duration = clipDuration(info.duration, videoMessage.seconds, config.maxSeconds);
-        await convertToSticker(video, webp, duration, { maxBytes: config.maxStickerBytes, maxFrames: config.maxFrames });
+        await convertToSticker(video, webp, duration, { maxBytes: config.maxStickerBytes, maxFrames: config.maxFrames, fps: config.stickerFps });
         const animation = parseWebp(fs.readFileSync(webp));
         const finalDuration = animation && animation.duration > 0 ? animation.duration : duration;
 

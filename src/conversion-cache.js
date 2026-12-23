@@ -137,7 +137,7 @@ function createConversionCache({ dir, maxBytes, settings }) {
  * The cache described by `config`, or `null` when it is switched off.
  *
  * @param {{ cache?: boolean, cacheDir: string, cacheMaxBytes: number, maxSeconds: number, maxFrames: number,
- *   maxStickerBytes: number, audioKbps: number, audioLeadMs: number }} config
+ *   maxStickerBytes: number, audioKbps: number, audioLeadMs: number, stickerFps?: number }} config
  */
 function cacheFor(config) {
     if (!config.cache) return null;
@@ -146,6 +146,7 @@ function cacheFor(config) {
         maxBytes: config.cacheMaxBytes,
         settings: {
             maxSeconds: config.maxSeconds, maxFrames: config.maxFrames, maxStickerBytes: config.maxStickerBytes,
+            stickerFps: config.stickerFps,
             audioKbps: config.audioKbps, audioLeadMs: config.audioLeadMs
         }
     });

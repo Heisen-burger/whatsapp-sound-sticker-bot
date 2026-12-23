@@ -11,7 +11,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** WhatsApp rejects animated stickers heavier than this. */
+/** WhatsApp's documented limit for animated stickers; MAX_STICKER_KB overrides it. */
 const MAX_STICKER_BYTES = 500 * 1024;
 
 const MB = 1024 * 1024;
@@ -76,7 +76,8 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
 
         maxSeconds: parseNumber(env.MAX_SECONDS, 25, { min: 1, max: 60 }),
         maxFrames: parseNumber(env.MAX_FRAMES, 250, { min: 30, max: 1000 }),
-        maxStickerBytes: MAX_STICKER_BYTES,
+        stickerFps: Math.round(parseNumber(env.STICKER_FPS, 0, { min: 0, max: 30 })),
+        maxStickerBytes: parseNumber(env.MAX_STICKER_KB, MAX_STICKER_BYTES / 1024, { min: 100, max: 1024 }) * 1024,
 
         maxZipBytes: parseNumber(env.MAX_ZIP_MB, 50, { min: 1, max: 500 }) * MB,
         maxZipUncompressedBytes: parseNumber(env.MAX_ZIP_UNCOMPRESSED_MB, 300, { min: 10, max: 2000 }) * MB,

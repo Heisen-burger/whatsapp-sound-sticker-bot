@@ -193,7 +193,9 @@ async function measureBytesPerFrame(input, output, duration) {
  * @param {number} input.maxFrames Upper bound for `fps * duration`.
  * @returns {EncodingPlan}
  */
-function planEncoding({ duration, bytesPerFrame, budgetBytes, maxFrames }) {
+function planEncoding({ duration, bytesPerFrame, budgetBytes, maxFrames, fps: fixedFps = 0 }) {
+    if (fixedFps) return planFixedFps({ duration, bytesPerFrame, budgetBytes, fps: fixedFps });
+
     const allowedFps = FPS_LADDER.filter((fps) => fps * duration <= maxFrames);
     const fpsOptions = allowedFps.length ? allowedFps : [FPS_LADDER[FPS_LADDER.length - 1]];
     const qualities = QUALITY_LADDER.filter((q) => Number.isFinite(bytesPerFrame[q]));
@@ -219,17 +221,38 @@ function planEncoding({ duration, bytesPerFrame, budgetBytes, maxFrames }) {
 }
 
 /**
+ * Plan for a frame rate chosen by the user: best quality that fits at that rate.
+ * Only when no quality fits does the rate drop, so long clips still produce a sticker.
+ */
+function planFixedFps({ duration, bytesPerFrame, budgetBytes, fps }) {
+    const qualities = QUALITY_LADDER.filter((q) => Number.isFinite(bytesPerFrame[q]));
+    const predict = (rate, quality) => Math.round(bytesPerFrame[quality] * rate * duration);
+    const rates = [fps, ...FPS_LADDER.filter((rate) => rate < fps)];
+
+    for (const rate of rates) {
+        for (const quality of qualities) {
+            const predictedBytes = predict(rate, quality);
+            if (predictedBytes <= budgetBytes) return { fps: rate, quality, predictedBytes, fitsBudget: true };
+        }
+    }
+    const rate = rates[rates.length - 1];
+    const quality = qualities[qualities.length - 1] ?? QUALITY_LADDER[QUALITY_LADDER.length - 1];
+    return { fps: rate, quality, predictedBytes: predict(rate, quality), fitsBudget: false };
+}
+
+/**
  * Next, lighter setting to try after an encode came out too big: lower the
  * quality while it is still above 12, then lower the frame rate, then squeeze
- * the quality to the bottom. Returns `null` when nothing lighter is left.
+ * the quality to the bottom. With `fixedFps` the quality goes all the way down
+ * before the frame rate does. Returns `null` when nothing lighter is left.
  *
  * @param {{ fps: number, quality: number }} current
  * @returns {{ fps: number, quality: number } | null}
  */
-function lighterSetting({ fps, quality }) {
+function lighterSetting({ fps, quality }, fixedFps = false) {
     const lowerQuality = QUALITY_LADDER.find((q) => q < quality);
     const lowerFps = FPS_LADDER.find((f) => f < fps);
-    if (lowerQuality !== undefined && quality > 12) return { fps, quality: lowerQuality };
+    if (lowerQuality !== undefined && (fixedFps || quality > 12)) return { fps, quality: lowerQuality };
     if (lowerFps !== undefined) return { fps: lowerFps, quality };
     if (lowerQuality !== undefined) return { fps, quality: lowerQuality };
     return null;
@@ -289,21 +312,22 @@ async function tryHigherQuality(input, output, duration, current, bytesPerFrame,
  * @param {string} input Source video.
  * @param {string} output Destination `.webp`.
  * @param {number} duration Seconds to keep.
- * @param {{ maxBytes: number, maxFrames: number }} limits
+ * @param {{ maxBytes: number, maxFrames: number, fps?: number }} limits `fps` > 0 fixes the frame rate.
  * @returns {Promise<StickerResult>}
  */
-async function convertToSticker(input, output, duration, { maxBytes, maxFrames }) {
+async function convertToSticker(input, output, duration, { maxBytes, maxFrames, fps = 0 }) {
     let encodes = 0;
+    const direct = fps ? { ...DIRECT_ENCODE, fps } : DIRECT_ENCODE;
 
-    if (duration <= SHORT_CLIP_SECONDS && DIRECT_ENCODE.fps * duration <= maxFrames) {
+    if (duration <= SHORT_CLIP_SECONDS && (fps || direct.fps * duration <= maxFrames)) {
         encodes++;
-        const bytes = await encodeWebp(input, output, { ...DIRECT_ENCODE, duration });
-        if (bytes <= maxBytes) return { ...DIRECT_ENCODE, bytes, encodes, strategy: 'direct', oversized: false };
+        const bytes = await encodeWebp(input, output, { ...direct, duration });
+        if (bytes <= maxBytes) return { ...direct, bytes, encodes, strategy: 'direct', oversized: false };
     }
 
     const bytesPerFrame = await measureBytesPerFrame(input, output, duration);
     /** @type {{ fps: number, quality: number } | null} */
-    let setting = planEncoding({ duration, bytesPerFrame, budgetBytes: maxBytes * BUDGET_RATIO, maxFrames });
+    let setting = planEncoding({ duration, bytesPerFrame, budgetBytes: maxBytes * BUDGET_RATIO, maxFrames, fps });
     let last = { fps: setting.fps, quality: setting.quality, bytes: Infinity };
 
     while (setting && encodes < MAX_FULL_ENCODES + 1) {
@@ -315,7 +339,7 @@ async function convertToSticker(input, output, duration, { maxBytes, maxFrames }
             if (upgraded.encoded) encodes++;
             return { ...(upgraded.result || last), encodes, strategy: 'planned', oversized: false };
         }
-        setting = lighterSetting(setting);
+        setting = lighterSetting(setting, Boolean(fps));
     }
     return { ...last, encodes, strategy: 'planned', oversized: true };
 }

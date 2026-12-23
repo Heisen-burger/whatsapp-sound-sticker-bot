@@ -27,6 +27,10 @@ test('loadConfig provides safe defaults', () => {
     assert.equal(config.command, '!a');
     assert.equal(config.maxSeconds, 25);
     assert.equal(config.maxStickerBytes, MAX_STICKER_BYTES);
+    assert.equal(config.stickerFps, 0);
+    assert.equal(loadConfig({ STICKER_FPS: '10' }).stickerFps, 10);
+    assert.equal(loadConfig({ MAX_STICKER_KB: '950' }).maxStickerBytes, 950 * 1024);
+    assert.equal(loadConfig({ MAX_STICKER_KB: '5000' }).maxStickerBytes, 1024 * 1024);
     assert.equal(config.saveOutputs, false, 'received videos must not be kept on disk by default');
     assert.equal(config.debug, false);
     assert.equal(config.verifyUpload, false);

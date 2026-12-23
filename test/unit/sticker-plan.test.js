@@ -99,3 +99,17 @@ test('stickerFilter fits the video in a transparent 512x512 canvas', () => {
     assert.match(filter, /scale=512:512:force_original_aspect_ratio=decrease/);
     assert.match(filter, /pad=512:512:\(ow-iw\)\/2:\(oh-ih\)\/2:color=0x00000000/);
 });
+
+test('a fixed frame rate gives up quality instead of frames, ignoring the frame cap', () => {
+    const plan = planEncoding({ duration: 16, bytesPerFrame: costTable(20_000), budgetBytes: budget, maxFrames: 30, fps: 10 });
+    assert.equal(plan.fps, 10);
+    assert.ok(plan.quality < 30);
+    assert.equal(plan.fitsBudget, true);
+    assert.deepEqual(lighterSetting({ fps: 10, quality: 12 }, true), { fps: 10, quality: 6 });
+});
+
+test('a fixed frame rate drops only when no quality fits', () => {
+    const plan = planEncoding({ duration: 16, bytesPerFrame: costTable(400_000), budgetBytes: budget, maxFrames: 250, fps: 10 });
+    assert.ok(plan.fps < 10);
+    assert.deepEqual(lighterSetting({ fps: 10, quality: 2 }, true), { fps: 8, quality: 2 });
+});

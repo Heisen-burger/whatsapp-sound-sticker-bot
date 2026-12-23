@@ -423,6 +423,8 @@ Settings are environment variables. The easiest way is a `.env` file next to the
 | --- | --- | --- |
 | `COMMAND` | `!a` | Caption that triggers the bot. |
 | `MAX_SECONDS` | `25` | Longest sticker in seconds (1–60). |
+| `MAX_STICKER_KB` | `500` | Largest animated sticker (100-1024). WhatsApp documents 500: higher gives better quality but may not be displayed. |
+| `STICKER_FPS` | `0` | Fixed frame rate (1-30): quality gives way first, `MAX_FRAMES` is ignored. `0` = chosen per clip. |
 | `MAX_FRAMES` | `250` | Maximum frames per sticker. Fewer frames = less stutter on old phones. |
 | `AUDIO_KBPS` | `32` | Opus bitrate of the sticker audio. |
 | `AUDIO_LEAD_MS` | `100` | Milliseconds skipped at the start of the audio to compensate WhatsApp's playback delay. Raise if the sound is late, lower/`0` if it is early. |

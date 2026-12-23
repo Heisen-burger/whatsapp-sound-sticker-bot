@@ -423,6 +423,8 @@ La configuración se hace con variables de entorno. Lo más fácil es un archivo
 | --- | --- | --- |
 | `COMMAND` | `!a` | Texto que activa el bot. |
 | `MAX_SECONDS` | `25` | Duración máxima del sticker en segundos (1–60). |
+| `MAX_STICKER_KB` | `500` | Peso máximo del sticker animado (100-1024). WhatsApp indica 500: más da mejor calidad pero puede no mostrarse. |
+| `STICKER_FPS` | `0` | Fps fijos (1-30): primero baja la calidad e ignora `MAX_FRAMES`. `0` = se eligen por clip. |
 | `MAX_FRAMES` | `250` | Máximo de frames por sticker. Menos frames = menos tirones en celulares viejos. |
 | `AUDIO_KBPS` | `32` | Bitrate Opus del audio del sticker. |
 | `AUDIO_LEAD_MS` | `100` | Milisegundos que se saltan al inicio del audio para compensar el retraso de WhatsApp al reproducirlo. Súbelo si el sonido va atrasado; bájalo o ponlo en `0` si va adelantado. |
