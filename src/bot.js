@@ -41,6 +41,13 @@ const SEEN_IDS_LIMIT = 1000;
 const CONTENT_WRAPPERS = Object.freeze(['ephemeralMessage', 'documentWithCaptionMessage', 'associatedChildMessage']);
 const MAX_WRAPPER_DEPTH = 5;
 
+/** `ContextInfo.PairedMediaType` and `MessageAssociation.AssociationType` values of a video sent in HD. */
+const SD_VIDEO_PARENT = 1;
+const HD_VIDEO_CHILD = 2;
+const HD_VIDEO_DUAL_UPLOAD = 5;
+/** How long the standard copy of an HD video waits for the HD one. */
+const HD_WAIT_MS = 15_000;
+
 /**
  * Returns the video payload of a message. WhatsApp wraps the real content in
  * other messages in common situations: chats with disappearing messages
@@ -57,6 +64,31 @@ function videoOf(content) {
         current = wrapper && wrapper.message;
     }
     return null;
+}
+
+/**
+ * A video sent in HD arrives twice: first a standard copy, then the HD one as
+ * its child. Tells which of the two a message is. Pure function.
+ *
+ * @param {any} content `message.message`
+ * @returns {{ role: 'parent' } | { role: 'child', parentId: string | null } | null}
+ */
+function hdCopyOf(content) {
+    const pairing = videoOf(content)?.contextInfo?.pairedMediaType;
+    let association = content?.messageContextInfo?.messageAssociation;
+    let current = content;
+    let isChild = false;
+    for (let depth = 0; current && depth <= MAX_WRAPPER_DEPTH; depth++) {
+        association = association || current.messageContextInfo?.messageAssociation;
+        isChild = isChild || Boolean(current.associatedChildMessage);
+        const wrapper = CONTENT_WRAPPERS.map((key) => current[key]).find(Boolean);
+        current = wrapper && wrapper.message;
+    }
+    // Album videos are children too, so the wrapper alone says nothing.
+    if (isChild && (pairing === HD_VIDEO_CHILD || association?.associationType === HD_VIDEO_DUAL_UPLOAD)) {
+        return { role: 'child', parentId: association?.parentMessageKey?.id || null };
+    }
+    return pairing === SD_VIDEO_PARENT ? { role: 'parent' } : null;
 }
 
 /**
@@ -305,11 +337,13 @@ async function runJob({ connection, config, reply = sendText }, handler, message
  * @param {typeof createConnection} [dependencies.connectionFactory]
  * @param {{ sticker: Function, test: Function, pack?: Function, library?: Function, outbox?: Function }} [dependencies.handlers]
  * @param {typeof sendText} [dependencies.reply]
+ * @param {number} [dependencies.hdWaitMs]
  */
 function createBot(config, {
     connectionFactory = createConnection,
     handlers = { sticker: handleStickerCommand, test: handleTestCommand, pack: handlePackCommand, library: handleLibraryCommand, outbox: handleOutboxJob },
-    reply = sendText
+    reply = sendText,
+    hdWaitMs = HD_WAIT_MS
 } = {}) {
     const queue = createQueue(config.maxParallelJobs, {
         onQueued: (pending) => log('QUEUE', `waiting (${pending} pending)`)
@@ -317,6 +351,8 @@ function createBot(config, {
     const seen = createSeenSet(SEEN_IDS_LIMIT);
     /** @type {Promise<string>[]} */
     const jobs = [];
+    /** Standard copies waiting for their HD one, by message id. */
+    const held = new Map();
 
     /**
      * Logs live videos whose caption looks like a mistyped command, so the
@@ -375,6 +411,46 @@ function createBot(config, {
         }
         if (!seen.add(message.key.id)) return;
 
+        const hd = hdCopyOf(message.message);
+        const sentBy = `${message.key.remoteJid}|${message.key.participant || ''}|${Boolean(message.key.fromMe)}`;
+        if (hd?.role === 'child') {
+            const parentId = hd.parentId || [...held].find(([, entry]) => entry.sentBy === sentBy)?.[0];
+            const waiting = held.get(parentId);
+            if (waiting) {
+                clearTimeout(waiting.timer);
+                held.delete(parentId);
+                log('IN', `HD copy of ${parentId} received; using it`);
+                waiting.resolve(route(message, result));
+                return;
+            }
+            // Marking the parent as seen drops it if it arrives after its HD copy.
+            if (parentId && !seen.add(parentId)) {
+                log('SKIP', `HD copy ${message.key.id} ignored: its standard copy ${parentId} was already handled`);
+                return;
+            }
+        }
+        if (hd?.role === 'parent' && result.action === 'process') {
+            jobs.push(new Promise((resolve) => {
+                const timer = setTimeout(() => {
+                    held.delete(message.key.id);
+                    log('IN', `no HD copy of ${message.key.id} arrived; using the standard one`);
+                    resolve(route(message, result));
+                }, hdWaitMs);
+                held.set(message.key.id, { sentBy, timer, resolve });
+            }));
+            return;
+        }
+        route(message, result);
+    }
+
+    /**
+     * Logs or queues a command that has passed the duplicate checks.
+     *
+     * @param {any} message
+     * @param {Exclude<Classification, { action: 'ignore' }>} result
+     * @returns {Promise<string> | undefined} The job or reply started, if any.
+     */
+    function route(message, result) {
         if (result.action === 'before-start') {
             log('SKIP', `${result.command.kind} command ${message.key.id} was sent before the bot started; ignored`);
             return;
@@ -387,6 +463,7 @@ function createBot(config, {
             if (config.notifyErrors) {
                 jobs.push(tellChat(reply, connection, message,
                     'I was offline when you sent this video. Please send it again.').then(() => 'skipped'));
+                return jobs[jobs.length - 1];
             }
             return;
         }
@@ -400,8 +477,10 @@ function createBot(config, {
             : `video=${video.seconds ?? '?'}s ${formatKb(Number(video.fileLength || 0))} ${video.width ?? '?'}x${video.height ?? '?'}`));
 
         const handler = { test: handlers.test, pack: handlers.pack, library: handlers.library }[command.kind] || handlers.sticker;
-        jobs.push(queue.run(() => runJob({ connection, config, reply }, handler, message, command)));
+        const job = queue.run(() => runJob({ connection, config, reply }, handler, message, command));
+        jobs.push(job);
         if (jobs.length > 100) jobs.splice(0, jobs.length - 100);
+        return job;
     }
 
     /**
@@ -486,5 +565,5 @@ async function startBot(config) {
 }
 
 module.exports = {
-    startBot, createBot, runJob, classifyMessage, looksLikeCommandAttempt, messageAgeSeconds, parseCommand, createSeenSet, videoOf, documentOf, textOf, runWithDeadline
+    startBot, createBot, runJob, classifyMessage, looksLikeCommandAttempt, messageAgeSeconds, parseCommand, createSeenSet, hdCopyOf, videoOf, documentOf, textOf, runWithDeadline
 };

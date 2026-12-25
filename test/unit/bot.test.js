@@ -35,7 +35,7 @@ test.beforeEach(() => {
 test.afterEach(() => test.mock.restoreAll());
 
 /** Builds a bot over a fake connection and records replies and handler calls. */
-function makeBot({ config = {}, sticker, pack, outbox } = {}) {
+function makeBot({ config = {}, sticker, pack, outbox, hdWaitMs = 20 } = {}) {
     let onMessages;
     const replies = [];
     const handled = [];
@@ -48,7 +48,8 @@ function makeBot({ config = {}, sticker, pack, outbox } = {}) {
             pack: pack || (async (context, message, document) => { handled.push(`pack:${document.fileName}`); }),
             outbox: outbox || (async () => ({ total: 1, sent: 1, failed: [] }))
         },
-        reply: async (conn, chat, text) => { replies.push(text); }
+        reply: async (conn, chat, text) => { replies.push(text); },
+        hdWaitMs
     });
     const deliver = (...messages) => onMessages({ messages, type: 'notify' }, {}, { firstSession: true });
     /** Delivers messages the way WhatsApp hands over queued ones. */
@@ -398,4 +399,59 @@ test('a pack request from another account is ignored with a log line that says w
     await bot.settle();
     assert.deepEqual(handled, []);
     assert.ok(logs.some((line) => line.includes('pack requests are accepted only from the account running the bot')), logs.join('\n'));
+});
+
+const hdParent = (id) => {
+    const message = videoMessage({ id });
+    message.message.videoMessage.contextInfo = { pairedMediaType: 1 };
+    return message;
+};
+const hdChild = (id, parentId) => {
+    const message = videoMessage({ id });
+    message.message = {
+        messageContextInfo: parentId ? { messageAssociation: { associationType: 5, parentMessageKey: { id: parentId } } } : {},
+        associatedChildMessage: { message: { videoMessage: { ...message.message.videoMessage, contextInfo: { pairedMediaType: 2 } } } }
+    };
+    return message;
+};
+
+test('a video sent in HD makes one sticker, from the HD copy', async () => {
+    for (const parentId of ['SD', null]) {
+        const { bot, deliver, handled } = makeBot({ hdWaitMs: 1000 });
+        deliver(hdParent('SD'));
+        deliver(hdChild('HD', parentId));
+        await bot.settle();
+        assert.deepEqual(handled, ['HD'], String(parentId));
+    }
+});
+
+test('the standard copy is used when the HD one never arrives, and a late one is ignored', async () => {
+    const { bot, deliver, handled } = makeBot();
+    deliver(hdParent('SD'));
+    await bot.settle();
+    deliver(hdChild('HD', 'SD'));
+    await bot.settle();
+    assert.deepEqual(handled, ['SD']);
+});
+
+test('an HD copy arriving before its standard one makes one sticker', async () => {
+    const { bot, deliver, handled } = makeBot();
+    deliver(hdChild('HD', 'SD'), hdParent('SD'));
+    await bot.settle();
+    assert.deepEqual(handled, ['HD']);
+});
+
+test('album videos are not mistaken for HD copies', async () => {
+    const { bot, deliver, handled } = makeBot();
+    const album = (id) => {
+        const message = videoMessage({ id });
+        message.message = {
+            messageContextInfo: { messageAssociation: { associationType: 1, parentMessageKey: { id: 'ALBUM' } } },
+            associatedChildMessage: { message: message.message }
+        };
+        return message;
+    };
+    deliver(album('A1'), album('A2'));
+    await bot.settle();
+    assert.deepEqual(handled, ['A1', 'A2']);
 });
